@@ -14,15 +14,16 @@
 #
 #    Copyright 2026 (c) Sterfive (Author: Etienne Rossignon)
 
-"""Optional server-only SDK workers, including async-opcua (Rust).
+"""Optional SDK workers: Eclipse Milo, S2OPC, gopcua, async-opcua (Rust), and node-opcua-fronts.
 
-Each one is a single server program under ``common/<sdk>/`` that exposes the
+Each one provides a server program under ``common/<sdk>/`` that exposes the
 address space of ``common/servers/open62541_server.c`` and takes the same
 flags (``--port``, ``--security``, the certificate triple, ``--array-sizes``).
-They are measured against the suites' existing clients; none of them is a
-client implementation. Toolchains are pinned in ``common/sdk_toolchains.json``
-and installed under ``deps/`` by ``python -m bench.build`` with ``--milo``,
-``--s2opc`` or ``--gopcua``.
+Milo also provides a throughput client worker (``o6.benchmark.BenchmarkClient``);
+the others are server-only implementations measured against existing clients.
+Toolchains are pinned in ``common/sdk_toolchains.json`` and installed under
+``deps/`` by ``python -m bench.build`` with ``--milo``, ``--s2opc``,
+``--gopcua`` or ``--async-opcua``.
 node-opcua-fronts has no toolchain of its own: it runs ``common/node-fronts/``
 on the stock node-opcua worker's pinned Node.js and package (``--node``).
 """
@@ -74,6 +75,7 @@ SDKS: dict[str, Sdk] = {
     )
 }
 NAMES: tuple[str, ...] = tuple(SDKS)
+CLIENTS: frozenset[str] = frozenset({"milo"})
 LABELS: dict[str, str] = {name: sdk.label for name, sdk in SDKS.items()}
 # Report colours, light and dark, picked from the validated series palette
 # slots the five original implementations do not use.
@@ -137,6 +139,18 @@ def command(name: str, memory_bytes: int = 0) -> list[str]:
 def address_space_limit(name: str, memory_bytes: int) -> int:
     """The RLIMIT_AS to apply to a server, 0 where the runtime gets a heap limit instead."""
     return 0 if SDKS[name].managed_heap else memory_bytes
+
+
+def client_command(name: str, memory_bytes: int = 0) -> list[str]:
+    """The throughput client command line, before the per-run flags."""
+    if name == "milo":
+        return command(name, memory_bytes)[:-1] + ["o6.benchmark.BenchmarkClient"]
+    raise ValueError(f"{name!r} does not provide a client worker")
+
+
+def is_managed_heap_command(cmd: list[str]) -> bool:
+    """Whether ``cmd`` launches a managed-heap SDK runtime that must not get RLIMIT_AS."""
+    return bool(cmd and Path(cmd[0]) == JAVA)
 
 
 def counter_command(name: str) -> list[str]:

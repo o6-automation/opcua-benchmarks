@@ -30,7 +30,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>21</maven.compiler.release>
-    <milo.version>1.2.0-RC1</milo.version>
+    <milo.version>1.2.0-RC4</milo.version>
     <slf4j.version>2.0.17</slf4j.version>
   </properties>
 
@@ -38,6 +38,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
     <dependency>
       <groupId>org.eclipse.milo</groupId>
       <artifactId>milo-sdk-server</artifactId>
+      <version>${milo.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.eclipse.milo</groupId>
+      <artifactId>milo-sdk-client</artifactId>
       <version>${milo.version}</version>
     </dependency>
     <dependency>

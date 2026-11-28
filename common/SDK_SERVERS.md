@@ -1,11 +1,11 @@
-# Server-only SDK workers
+# Optional SDK workers
 
-Additional OPC UA SDKs can be measured as servers, against the
-existing clients:
+Additional OPC UA SDKs can be measured as servers against the existing clients,
+and Eclipse Milo also provides a throughput client:
 
 | Name | SDK | Language, toolchain | Source |
 | --- | --- | --- | --- |
-| `milo` | Eclipse Milo 1.2.0-RC1 (`milo-sdk-server`) | Java, Temurin JDK 21.0.12.1, Maven 3.9.16 | `common/milo/` |
+| `milo` | Eclipse Milo 1.2.0-RC4 (`milo-sdk-server`, `milo-sdk-client`) | Java, Temurin JDK 21.0.12.1, Maven 3.9.16 | `common/milo/` |
 | `s2opc` | S2OPC Toolkit 1.7.3 | C, mbedtls 3.6.7, expat 2.9.0 | `common/s2opc/` |
 | `gopcua` | gopcua v0.9.1 (`github.com/gopcua/opcua/server`) | Go 1.27.1 | `common/gopcua/` |
 | `async-opcua` | [FreeOpcUa async-opcua 0.19.0](https://github.com/FreeOpcUa/async-opcua/tree/0.19.0) | Rust 1.99.1 | `common/async-opcua/` |
@@ -22,7 +22,9 @@ built artifacts; rebuild after changing any of them.
 
 Select the names as an `implementation` in server_limits, server_capacity and
 [subscription](../subscription/README.md), or as the server half of a throughput
-`client:server` pair. These adapters provide servers only.
+`client:server` pair. `milo` can also be selected as the client half of any
+throughput pair (for example `milo:open62541` or `milo:milo`); the other
+adapters here provide servers only.
 
 Each server exposes the address space of `common/servers/open62541_server.c`:
 100 writable Int32 scalars at `ns=1;i=1001..1100` and the requested Int32

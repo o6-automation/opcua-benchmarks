@@ -59,7 +59,8 @@ def create_certificate(app_uri: str, common_name: str, key_path: Path, certifica
         .add_extension(x509.KeyUsage(
             digital_signature=True, content_commitment=True,
             key_encipherment=True, data_encipherment=True,
-            key_agreement=False, key_cert_sign=False, crl_sign=False,
+            # OPC UA Part 6 requires keyCertSign on self-signed application instance certificates.
+            key_agreement=False, key_cert_sign=True, crl_sign=False,
             encipher_only=False, decipher_only=False,
         ), critical=True)
         .add_extension(x509.ExtendedKeyUsage([

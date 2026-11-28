@@ -1,7 +1,7 @@
 # OPC UA benchmarks
 
 Benchmarks for open62541, o6\Python, asyncua, OPC Foundation UA-.NETStandard,
-and node-opcua, plus the Eclipse Milo, S2OPC, gopcua and async-opcua (Rust) servers.
+node-opcua, and Eclipse Milo, plus the S2OPC, gopcua and async-opcua (Rust) servers.
 Configuration, measurements, and HTML reports are stored in SQLite.
 
 | Suite | Measures |

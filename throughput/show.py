@@ -969,7 +969,7 @@ function chartHeatmap() {
   };
 
   const layout = layoutFor({
-    height: 316,
+    height: Math.max(316, impls.length * 46 + 86),
     margin: { l: 8, r: 8, t: 52, b: 14 },
     annotations,
     xaxis: { title: { text: 'Server implementation' }, side: 'top', showgrid: false, zeroline: false, ticks: '' },

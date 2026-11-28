@@ -449,6 +449,7 @@ def run_sample(
     is_dotnet = bool(client_command and Path(client_command[0]) == dotnet_workers.DOTNET)
     sample_timeout = sample_timeout_seconds()
     is_node = bool(client_command and Path(client_command[0]) == node_workers.NODE)
+    is_sdk_managed_heap = sdk_workers.is_managed_heap_command(client_command)
     watches = []
     if is_node:
         environment = node_workers.environment(environment)
@@ -498,7 +499,7 @@ def run_sample(
                 env=environment,
                 preexec_fn=compose_preexec(
                     client_preexec,
-                    child_limits(0 if is_dotnet or is_node else memory_bytes, CLIENT_OOM_SCORE_ADJ),
+                    child_limits(0 if is_dotnet or is_node or is_sdk_managed_heap else memory_bytes, CLIENT_OOM_SCORE_ADJ),
                 ),
             )
             processes.append(process)
@@ -825,12 +826,12 @@ def server_command(
     raise ValueError(f"unknown server implementation: {implementation!r}")
 
 
-def client_command(implementation: str, c_client: Path, secure: list[str]) -> list[str]:
+def client_command(implementation: str, c_client: Path, secure: list[str], memory_bytes: int = 0) -> list[str]:
     """The command prefix for one implementation's client.
 
     The per-sample arguments (iterations, payload shape, …) are appended by
     :func:`run_sample`; the C client takes its key material from the
-    environment, so ``secure`` only applies to the Python clients.
+    environment, so ``secure`` applies to the non-C clients.
     """
     if implementation == "open62541":
         return [str(c_client)]
@@ -842,6 +843,8 @@ def client_command(implementation: str, c_client: Path, secure: list[str]) -> li
         return node_workers.command("client", "throughput") + secure
     if implementation == "ua-dotnet":
         return dotnet_workers.command("client", "throughput") + secure
+    if implementation in sdk_workers.CLIENTS:
+        return sdk_workers.client_command(implementation, memory_bytes) + secure
     raise ValueError(f"unknown client implementation: {implementation!r}")
 
 
@@ -968,7 +971,9 @@ def cmd_sample(args: argparse.Namespace) -> int:
             },
         )
         dotnet_workers.prepare_metadata(store, bool(dotnet_roles), dotnet_roles, "throughput", args.amend, dotnet_capacity)
-        sdk_workers.prepare_metadata(store, {s for _, s in pairs if s in sdk_workers.SDKS}, "throughput", args.amend)
+        sdk_workers.prepare_metadata(
+            store, {impl for pair in pairs for impl in pair if impl in sdk_workers.SDKS}, "throughput", args.amend
+        )
     except RuntimeError as error:
         print(error, file=sys.stderr)
         return 1
@@ -1209,7 +1214,7 @@ def cmd_sample(args: argparse.Namespace) -> int:
                     client_secure = []
                     server_secure = []
                 server_cmd = server_command(server_impl, c_server_path, server_secure, security, array_sizes, per_process_bytes)
-                client_cmd = client_command(client, c_client_path, client_secure)
+                client_cmd = client_command(client, c_client_path, client_secure, per_process_bytes)
                 server_env = None
                 client_env = None
                 if encrypted:
@@ -1256,6 +1261,8 @@ def cmd_sample(args: argparse.Namespace) -> int:
                             **dotnet_workers.environment(per_process_bytes, client_env),
                             "O6_BENCHMARK_PKI_ROOT": certificate_dir.name,
                         }
+                    if client in sdk_workers.SDKS:
+                        client_env = sdk_workers.environment(client, per_process_bytes, client_env)
                     server_limit = per_process_bytes
                     if server_impl == "ua-dotnet":
                         server_limit = 0
