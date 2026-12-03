@@ -11,18 +11,23 @@ existing clients:
 | `async-opcua` | [FreeOpcUa async-opcua 0.19.0](https://github.com/FreeOpcUa/async-opcua/tree/0.19.0) | Rust 1.99.1 | `common/async-opcua/` |
 | `node-opcua-fronts` | node-opcua `FrontThreadEngine`, the package of `common/node` | Node.js of `common/node` (`--node` first) | `common/node-fronts/` |
 
-From the repository root, run `python -m bench.build` with `--milo`, `--s2opc`
-or `--gopcua`, `--async-opcua`, or use `--node --node-opcua-fronts` for the front-thread variant.
-Combine these flags to build multiple SDKs. The bootstrap supports Linux
-x86_64. Archives are checksum-pinned in `common/sdk_toolchains.json`; Go
-dependencies are pinned by `go.sum`, and Rust dependencies by `Cargo.lock`. Toolchains, caches
-and the S2OPC libraries stay under ignored `deps/` directories, and sampling
-performs no downloads. Preflight compares sources, build steps, pins and the
-built artifacts; rebuild after changing any of them.
+From the repository root, run `python -m bench.build` with one or more of
+`--milo`, `--s2opc`, `--gopcua` and `--async-opcua`. The front-thread variant
+needs `--node --node-opcua-fronts`. These builds support Linux x86_64 only.
 
-Select the names as an `implementation` in server_limits, server_capacity and
-[subscription](../subscription/README.md), or as the server half of a throughput
-`client:server` pair. These adapters provide servers only.
+Archives are checksum-pinned in `common/sdk_toolchains.json`; Go dependencies
+are pinned by `go.sum`, and Rust dependencies by `Cargo.lock`. A build needs
+network access. Toolchains, caches and the S2OPC libraries stay under ignored
+`deps/` directories, and sampling performs no downloads. Preflight compares
+sources, build steps, pins and the built artifacts; rebuild after changing any
+of them.
+
+These adapters provide servers only. Select a name as an `implementation` in
+[server_limits](../server_limits/README.md),
+[server_capacity](../server_capacity/README.md) and
+[subscription](../subscription/README.md), or as the server half of a
+[throughput](../throughput/README.md) `client:server` pair, for example
+`pair open62541:async-opcua`. Each suite's README lists its commands.
 
 Each server exposes the address space of `common/servers/open62541_server.c`:
 100 writable Int32 scalars at `ns=1;i=1001..1100` and the requested Int32
@@ -41,7 +46,7 @@ SDK-specific notes, which a reader of the results should know:
   share instead of an address-space limit, which the JVM cannot start under.
   Milo numbers SecureChannel tokens from 0, which the open62541 client
   mistakes for its empty previous-token slot and rejects as expired, so the
-  first connection after each server start failed. The server starts Milo's
+  first connection after each server start would fail. The server starts Milo's
   private token counter at 1 (by reflection; there is no setting).
   Milo 1.2 revises sampling intervals up to multiples of 25 ms by default,
   which the subscription suite rejects, so the server turns that bucketing
@@ -83,16 +88,3 @@ SDK-specific notes, which a reader of the results should know:
   the same port (SO_REUSEPORT). Linux spreads connections over the fronts by
   hash, so a single-client case uses one front. `O6_NODE_FRONTS` overrides the
   count; the server logs the count it used.
-
-For an async-opcua throughput run:
-
-```sh
-python -m bench.build --async-opcua
-python -m bench.throughput new rust.db
-python -m bench.throughput config rust.db pair open62541:async-opcua
-python -m bench.throughput sample 3 rust.db --name rust
-```
-
-For the other suites, initialize the suite with `new`, set `implementation`
-to `async-opcua`, and sample with the usual suite command. A build needs network
-access; measurements use only the installed artifacts.

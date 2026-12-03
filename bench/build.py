@@ -28,9 +28,9 @@ from common.extensions import c_projects, build_steps
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# (relative path to the suite's CMake project, its CMAKE_BUILD_TYPE,
-#  list of executables the build is expected to produce) — matches
-# the top-level README's Setup section exactly.
+# Each suite's native CMake project: its path, CMAKE_BUILD_TYPE, and the
+# executables the build must produce. Extensions add theirs with
+# common.extensions.register_c_project().
 C_PROJECTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("throughput/open62541", "Release", ("client", "server")),
     ("subscription/native", "Release", ("server", "client")),
@@ -57,14 +57,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--dotnet", action="store_true", help="also bootstrap the local pinned SDK and build .NET workers in Release"
     )
     parser.add_argument("--node", action="store_true", help="also bootstrap pinned Node.js and the public node-opcua package")
-    for name, label in (
-        ("milo", "Eclipse Milo (pinned JDK and Maven)"),
-        ("s2opc", "S2OPC (pinned mbedtls and expat)"),
-        ("gopcua", "gopcua (pinned Go)"),
-        ("async-opcua", "async-opcua (pinned Rust)"),
-        ("node-opcua-fronts", "node-opcua with CPU-1 front threads (needs --node)"),
-    ):
-        parser.add_argument(f"--{name}", action="store_true", help=f"also build the optional {label} workers")
+    # One flag per server program in the SDK list (common/sdks.py).
+    from common.sdk_workers import SDKS
+
+    for sdk in SDKS.values():
+        parser.add_argument(sdk.flag, action="store_true", help=f"also build the {sdk.label} server")
     return parser.parse_args(argv)
 
 
@@ -159,9 +156,9 @@ def main(argv: list[str] | None = None) -> int:
         from bench.build_node import build
 
         results.append(build(verbose=args.verbose, force=args.rebuild))
-    from common.sdk_workers import NAMES
+    from common.sdk_workers import SDKS
 
-    sdks = [name for name in NAMES if getattr(args, name.replace("-", "_"))]
+    sdks = [name for name, sdk in SDKS.items() if getattr(args, sdk.flag.lstrip("-").replace("-", "_"))]
     if sdks:
         from bench.build_sdks import build as build_sdks
 

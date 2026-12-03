@@ -14,19 +14,18 @@
 #
 #    Copyright 2026 (c) o6 Automation GmbH (Author: Daniel Opitz)
 
-"""Counter progress with five server SDKs and one open62541 client."""
+"""Subscription capacity of the server SDKs, measured with one open62541 client."""
 
 import argparse
-from contextlib import closing
 from pathlib import Path
 import sqlite3
 import sys
 
-from common.bench_db import BenchDB, benchmark_scope
+from common.sample import named_sample
 from common.config_cli import add_config_subparser, run_from_namespace
 from common.report import add_serve_arguments, named_report, short_circuit, store_and_serve
 from subscription.sample import SUITE, cmd_new, cmd_sample
-from bench.counter_report import build_page
+from bench.counter_report import REPORT_MARKER, build_page  # noqa: F401 - bench.show rebuilds older reports
 
 REPORT_NAME = "subscription.html"
 
@@ -34,18 +33,18 @@ REPORT_NAME = "subscription.html"
 @named_report
 def cmd_show(args):
     short = short_circuit(
-        args.db, SUITE, "python -m bench.subscription new", "python -m bench.subscription sample 1"
+        args.db, SUITE, "python -m bench.subscription new", "python -m bench.subscription sample 1 --name <run>"
     )
     if short is not None:
         code, message = short
         print(message, file=sys.stderr)
         return code
-    store_and_serve(args.db, SUITE, REPORT_NAME, build_page(args.db), args, f"from {args.db}")
+    store_and_serve(args.db, SUITE, REPORT_NAME, build_page(args.db, cdn=args.cdn), args, f"from {args.db}")
     return 0
 
 
 def parse_arguments(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m bench.subscription", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new", help="Seed or migrate search settings")
     new.add_argument("db", type=Path, nargs="?", default=Path("bench.db"))
@@ -75,22 +74,9 @@ def main(argv=None):
             return cmd_show(args)
         if args.skip_failed and not args.amend:
             raise ValueError("--skip-failed requires --amend")
-        if not args.db.is_file():
-            raise ValueError("Run new before sample")
-        cmd_new(args.db)
-        name = args.name.strip()
-        if not name:
-            raise ValueError("Run name cannot be empty")
-        with closing(BenchDB(args.db, SUITE)) as store:
-            exists = name in store.benchmark_names()
-            if exists and not args.amend:
-                raise ValueError("Run name already exists; choose another name or --amend")
-            if args.amend and not exists:
-                raise ValueError("Cannot amend an unknown run")
-            if not exists:
-                store.create_benchmark(name)
-        with benchmark_scope(name):
-            return cmd_sample(args.db, args.num_samples, args.amend, args.skip_failed)
+        if args.db.is_file():
+            cmd_new(args.db)  # brings older saved settings up to date before sampling
+        return named_sample(args, SUITE, cmd_sample)
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
         print(error, file=sys.stderr)
         return 1

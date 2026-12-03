@@ -1,148 +1,157 @@
-# OPC UA benchmarks
+# OPC UA server benchmarks
 
-Benchmarks for open62541, o6\Python, asyncua, OPC Foundation UA-.NETStandard,
-and node-opcua, plus the Eclipse Milo, S2OPC, gopcua and async-opcua (Rust) servers.
-Configuration, measurements, and HTML reports are stored in SQLite.
+How fast are OPC UA servers? This project measures the common open-source OPC UA
+server SDKs on your own computer and draws the comparison as charts.
 
-| Suite | Measures |
+It compares open62541, o6\Python, asyncua, node-opcua, the OPC Foundation .NET
+SDK, Eclipse Milo, gopcua, S2OPC and async-opcua.
+
+![Requests per second of each OPC UA server, unencrypted and encrypted](docs/images/summary-throughput.png)
+
+Single-core benchmark, measured 2026-12-03 on an Intel Core i5-1145G7 under Linux.
+
+## What gets measured
+
+The same client program measures every server.
+
+| Test | Question it answers |
 | --- | --- |
-| [throughput](throughput/README.md) | Read/write throughput across client/server pairings, payload sizes, and security policies |
-| [server_limits](server_limits/README.md) | Throughput and latency as client count and pipeline depth increase |
-| [server_capacity](server_capacity/README.md) | Adaptive search for scalar Read server capacity |
-| [subscription](subscription/README.md) | Application counter progress and monitored-item capacity |
+| Reads | How many read requests per second can the server answer? Ten clients keep asking for values, once unencrypted and once encrypted. |
+| Subscriptions | How many changing values can the server watch and report without missing updates? The number of values grows until the server falls behind. |
+
+There are two versions of the benchmark:
+
+| Command | The server may use |
+| --- | --- |
+| `python singlecore_server_bench.py` | one CPU core |
+| `python multicore_server_bench.py` | four CPU cores |
+
+Many servers use only one core and do not get faster with four. The comparison
+shows which ones do.
 
 ## Setup
 
-Use Linux with Python 3.11–3.14, Git, a C compiler, CMake 3.21+, and OpenSSL
-development headers (`build-essential cmake libssl-dev python3-venv` on Debian/Ubuntu).
-Run these commands from the repository root:
+You need Linux on x86_64 with Python 3.11 to 3.14, Git, a C compiler, CMake
+3.21 or later, and the OpenSSL development headers. On arm64, Eclipse Milo,
+gopcua, S2OPC and async-opcua cannot be built, so the full benchmark stops at
+the build. On Debian and Ubuntu:
 
 ```sh
-git submodule update --init --recursive
+sudo apt install git build-essential cmake libssl-dev python3-venv
+git clone --recursive https://github.com/o6-automation/opcua-benchmarks.git
+cd opcua-benchmarks
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m bench.build
 ```
 
-Optional workers have local, pinned toolchains for Linux x64/arm64:
+If you cloned without `--recursive`, run `git submodule update --init --recursive`
+once. Run all later commands from the `opcua-benchmarks` folder with the
+virtual environment active.
+
+The benchmark builds every server SDK when it starts. To build them ahead and
+see build errors before measuring starts, run:
 
 ```sh
-python -m bench.build --node     # Node.js and node-opcua
-python -m bench.build --dotnet   # .NET and OPC Foundation workers
-python -m bench.build --milo     # Eclipse Milo (x64 only)
-python -m bench.build --gopcua   # gopcua (x64 only)
-python -m bench.build --s2opc    # S2OPC (x64 only)
-python -m bench.build --async-opcua  # async-opcua with pinned Rust (x64 only)
+python -m bench.build --node --dotnet --milo --gopcua --s2opc --async-opcua
 ```
 
-The flags can be combined. Setup downloads dependencies; sampling uses the
-installed artifacts. See [Node](common/node/README.md),
-[.NET](common/dotnet/README.md) and [server-only SDKs](common/SDK_SERVERS.md)
-for details. Use `--rebuild` for a clean build
-and `--verbose` for compiler output.
+Without flags, `python -m bench.build` builds only the open62541 programs; the
+Python SDKs come from `requirements.txt`. Each flag adds one SDK:
 
-The native workers use the pinned open62541 source with fatal-only logging
-(`UA_LOGLEVEL=600`). Measurements record its commit, compiler, build options,
-generated configuration and binary hashes. Rebuild with `python -m bench.build`
-after updating sources; changed native workers require a new named run.
+| Flag | Builds |
+| --- | --- |
+| `--node` | Node.js and node-opcua |
+| `--dotnet` | .NET and the OPC Foundation SDK |
+| `--milo` | Eclipse Milo (x86_64 only) |
+| `--gopcua` | gopcua (x86_64 only) |
+| `--s2opc` | S2OPC (x86_64 only) |
+| `--async-opcua` | async-opcua with a pinned Rust (x86_64 only) |
 
-## Run
+The build downloads each SDK's pinned toolchain or libraries into `deps/`, and
+measuring uses only what is installed there. `--rebuild` builds everything from
+scratch; `--verbose` shows the compiler output. Details per SDK:
+[Node.js](common/node/README.md), [.NET](common/dotnet/README.md) and
+[the other SDKs](common/SDK_SERVERS.md).
+
+After you update the sources, for example with `git pull`, the benchmark
+rebuilds what changed. Results measured with the old build cannot be mixed with
+new ones, so start the benchmark without `--continue`.
+
+## Check the setup
 
 ```sh
-python -m bench bench.db                 # create settings and open the scheduler
-python -m bench.throughput new bench.db  # configure a single suite without the UI
-python -m bench.throughput config bench.db pair open62541:open62541
-python -m bench.throughput sample 3 bench.db --name first-run
-python -m bench.show bench.db --name first-run
+python first_run.py
 ```
 
-`config <db> --help` lists each suite's settings. Narrow the matrix before
-sampling: defaults can take a long time, and server-capacity and subscription
-defaults include the optional Node and .NET workers.
+This builds open62541, measures it briefly and serves the report at
+http://127.0.0.1:8765; open that address in your browser. Stop it with Ctrl-C.
+If the report shows read rates, the build and the measurement work on your
+computer.
 
-Use `sample ... --name <name> --amend` to continue a saved run. Keep its measurement
-settings consistent. Reports are stored in the database and served on localhost;
-`--build-only` generates them without starting the server. `bench.show --force`
-refreshes cached reports. Stop serving with Ctrl-C.
-
-Benchmarks use local port 4840 and can saturate CPUs and memory. Run on an idle
-machine and keep setup, hardware, and configuration consistent when comparing
-results. These workloads measure specific operations, not overall SDK quality.
-
-The pip-installed o6 evaluation package enforces its own runtime limit per
-process. Longer cases may fail or remain incomplete. This repository does not
-extend that limit.
-
-## Singlecore Server Benchmark
-
-The script compares server SDKs in two scenarios:
-
-- **Reads:** Across the configured SDKs, ten native
-  clients keep 100 scalar Read requests in flight each, without encryption and
-  with Basic256Sha256, to load the server and compare throughput and encryption
-  overhead.
-- **Subscriptions:** A linear sweep of monitored items uses 10 ms and 100 ms
-  sampling with 1,000 ms publishing. Client-side progress shows how capacity
-  changes with sampling frequency across the configured SDKs.
-
-Servers are pinned to one logical CPU, with clients on separate physical cores.
-The preset requires Linux and at least two available physical cores. Saved runs
-from before single-core pinning was enforced can still be plotted; start a new
-database to measure with the corrected CPU allocation.
-
-Start a fresh run or continue the latest saved run:
+## Run the benchmark
 
 ```sh
 python singlecore_server_bench.py
-python singlecore_server_bench.py --continue
 ```
 
-Edit the settings at the top of the script to adjust the preset. It builds the
-workers and saves results and reports to
-`results/bench-singlecore-server-<YYYY-MM-DD>.db`. A normal run clears the
-previous results; `--continue` keeps completed measurements and resumes with
-the saved settings, including across dates.
-An optional database path selects another file for running, continuing, or plotting.
-The preset collects seven throughput repetitions. Its collection timeout is ten
-minutes for slower encrypted SDKs; `BENCH_SAMPLE_TIMEOUT` overrides this limit
-in seconds without changing the measured workload. Other throughput runs default
-to 120 seconds.
+The command downloads and builds every server the first time, measures them and
+draws the charts. Measuring takes a long time. Leave the computer idle
+meanwhile, because other programs slow the servers down.
 
-Create the throughput and 10 ms / 100 ms subscription plots from saved results:
+| Option | Effect |
+| --- | --- |
+| `--dry-run` | Show what will run, without building or measuring anything. |
+| `--continue` | Continue a run you stopped with Ctrl-C. Everything measured before is kept. |
+| `--plot` | Redraw the charts from saved results. |
+
+For the multi-core benchmark, use `multicore_server_bench.py` in the same way.
+
+## Results
+
+Results go to the `results` folder, named after the benchmark and the date, for
+example `results/bench-singlecore-server-yyyy-mm-dd.db`.
+
+**Charts.** The charts are in a folder next to the results, for example
+`results/bench-singlecore-server-yyyy-mm-dd.plots/`:
+
+| File | Shows |
+| --- | --- |
+| `throughput_publication.png` | Requests per second for each server. Longer bars are faster; hatched bars are encrypted. |
+| `subscriptions_10ms_publication.png` | Values changing 100 times per second. The top shows the largest load each server handled with at most 1% of updates missed; higher is better. |
+| `subscriptions_100ms_publication.png` | The same with values changing 10 times per second. |
+
+**Interactive report.** For all details, open the report in your browser:
 
 ```sh
-python singlecore_server_bench.py --plot
-python singlecore_server_bench.py results/bench-singlecore-server-2026-10-12.db --plot
+python -m bench.show results/bench-singlecore-server-yyyy-mm-dd.db
 ```
 
-Without a database argument, `--plot` uses today's database. PNGs are saved in
-`<database-name>.plots/` beside it; plotting does not run benchmarks or clear results.
-Throughput bars and labels show the mean, with ticks at ±1 sample standard
-deviation (n−1 denominator). SDKs are ordered by mean unencrypted throughput;
-missing policy measurements are labelled "No result".
-Subscription plots use a logarithmic x-axis for both sampling periods.
-The top panels rank servers from highest to lowest passing load, above the missed-percentage curves.
+The report is served at http://127.0.0.1:8765 until you press Ctrl-C.
 
-## Contributing
+## Problems
 
-Shared regression tests run with `python -m pytest tests` after installing
-`pytest`. Build the native workers first, then use
-`BENCH_NATIVE_LIVE=1 python -m pytest tests/test_native_live.py` for live checks
-across all four suites, including encrypted throughput and subscription clocks.
+If a build fails, the benchmark stops and the terminal shows the error. If a
+server fails during measuring, the benchmark continues; the charts show
+"No result" for it and the report names the error. If you cannot solve it, open
+an issue on GitHub and include that message.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the DCO sign-off requirement and
-additional contributor license grant to o6 Automation GmbH.
+## Add your own SDK
+
+Adding a server SDK takes a small server program and one entry in a list. See
+[Adding your OPC UA server SDK](docs/adding-an-sdk.md).
+
+## Related topics
+
+| Topic | What it covers |
+| --- | --- |
+| [Developer guide](README_DEV.md) | All benchmark suites, settings, tools, internals and tests |
+| [Adding your OPC UA server SDK](docs/adding-an-sdk.md) | The server program and the SDK list entry |
+| [Contributing](CONTRIBUTING.md) | Sign-off and license grant for contributions |
 
 ## License
 
 Copyright (c) 2026 o6 Automation GmbH (Author: Daniel Opitz)
 
 Licensed under the [GNU Affero General Public License, version 3 or later](LICENSE)
-(`AGPL-3.0-or-later`). Third-party dependencies retain their own licenses.
-
-## Extensions
-
-The harness supports additional benchmark suites and build steps through
-[common.extensions](common/extensions.py), with shared configuration, scheduling,
-result storage, and reporting.
+(`AGPL-3.0-or-later`). Third-party dependencies keep their own licenses.

@@ -57,9 +57,8 @@ def walk_matrix(uniform: dict, varying: dict) -> Iterator[dict]:
 def uniform(validator: Callable[[Any], str]) -> Callable[[str], Any]:
     """Build a ``uniform`` ``coerce``: parse the input as JSON, validate, return typed value.
 
-    ``validator`` is the same single-value callable the old Config-class
-    spec used (returns ``True`` on accept, a string reason on reject), so
-    a hand-written rule from a suite moves across unchanged.
+    ``validator`` checks one value: it returns ``True`` to accept it or a
+    string with the reason to reject it.
     """
 
     def coerce(raw: str) -> Any:

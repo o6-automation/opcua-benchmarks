@@ -14,7 +14,7 @@
 #
 #    Copyright 2026 (c) Sterfive (Author: Etienne Rossignon)
 
-"""Optional server-only SDK workers, including async-opcua (Rust).
+"""Starting and checking the server programs from the SDK list in common/sdks.py.
 
 Each one is a single server program under ``common/<sdk>/`` that exposes the
 address space of ``common/servers/open62541_server.c`` and takes the same
@@ -30,12 +30,14 @@ on the stock node-opcua worker's pinned Node.js and package (``--node``).
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import os
 import subprocess
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
+
+from common.sdks import Sdk, all_sdks
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = json.loads((ROOT / "common/sdk_toolchains.json").read_text())
@@ -46,44 +48,23 @@ S2OPC_PREFIX = ROOT / "deps/s2opc"
 STATE = ROOT / "deps/sdk-state"
 
 
-@dataclass(frozen=True)
-class Sdk:
-    name: str
-    label: str
-    source: Path
-    # Whether the runtime manages its own heap and reserves far more address
-    # space than it uses (the JVM and the Go runtime): RLIMIT_AS would kill it
-    # at startup, so its memory share is passed as a heap limit instead.
-    managed_heap: bool
-
-    @property
-    def output(self) -> Path:
-        return self.source / "build"
-
-
-SDKS: dict[str, Sdk] = {
-    sdk.name: sdk
-    for sdk in (
-        Sdk("milo", "Eclipse Milo (Java)", ROOT / "common/milo", True),
-        Sdk("s2opc", "S2OPC (C)", ROOT / "common/s2opc", False),
-        Sdk("gopcua", "gopcua (Go)", ROOT / "common/gopcua", True),
-        Sdk("async-opcua", "async-opcua (Rust)", ROOT / "common/async-opcua", False),
-        # The stock node-opcua package served by FrontThreadEngine: one front thread per CPU
-        # of the server's share but one, left to the engine (common/node-fronts/server.mjs).
-        Sdk("node-opcua-fronts", "node-opcua fronts (Node.js, CPU-1 threads)", ROOT / "common/node-fronts", True),
-    )
-}
+# The server programs from the SDK list in common/sdks.py (not the built-in SDKs).
+SDKS: dict[str, Sdk] = {sdk.name: sdk for sdk in all_sdks() if not sdk.builtin}
 NAMES: tuple[str, ...] = tuple(SDKS)
 LABELS: dict[str, str] = {name: sdk.label for name, sdk in SDKS.items()}
-# Report colours, light and dark, picked from the validated series palette
-# slots the five original implementations do not use.
-COLORS: dict[str, tuple[str, str]] = {
-    "milo": ("#e87ba4", "#d55181"),
-    "s2opc": ("#eda100", "#c98500"),
-    "gopcua": ("#4a3aa7", "#9085e9"),
-    "async-opcua": ("#b45309", "#fbbf24"),
-    "node-opcua-fronts": ("#008300", "#5fb85f"),
-}
+# Report colours, light and dark.
+COLORS: dict[str, tuple[str, str]] = {name: sdk.report_colors for name, sdk in SDKS.items()}
+
+
+def names(suite: str) -> tuple[str, ...]:
+    """The server programs a suite may measure."""
+    return tuple(name for name, sdk in SDKS.items() if suite in sdk.suites)
+
+
+def call(target: str, *args, **kwargs):
+    """Call a "module:function" named in an SDK entry; the module is imported only now."""
+    module_name, _, function = target.partition(":")
+    return getattr(importlib.import_module(module_name), function)(*args, **kwargs)
 
 
 def _memory_share(memory_bytes: int) -> int:
@@ -157,8 +138,11 @@ def file_hash(path: Path) -> str:
 def input_fingerprint(name: str) -> str:
     """Bind a build to its sources, the build steps and the toolchain pins."""
     sdk = SDKS[name]
-    digest = hashlib.sha256(json.dumps(PINS[name], sort_keys=True).encode())
-    files = [Path(__file__), ROOT / "bench/build_sdks.py", ROOT / "common/contract.h"]
+    if sdk.fingerprint:
+        return call(sdk.fingerprint)
+    # An SDK without toolchain pins in common/sdk_toolchains.json is bound to its sources alone.
+    digest = hashlib.sha256(json.dumps(PINS.get(name, {}), sort_keys=True).encode())
+    files = [Path(__file__), ROOT / "common/sdks.py", ROOT / "bench/build_sdks.py", ROOT / "common/contract.h"]
     if name == "node-opcua-fronts":
         # it runs on the stock worker's helper modules and locked package
         files += list((ROOT / "common/node").glob("*.mjs")) + [ROOT / "common/node/package-lock.json"]
@@ -220,7 +204,7 @@ def prepare_metadata(store, names: set[str], profile: str, amend: bool) -> None:
 
 def runtime_info(name: str) -> dict:
     """Ask the built server for its runtime and SDK identity where supported."""
-    if name not in ("milo", "gopcua", "async-opcua"):
+    if not SDKS[name].runtime_info:
         return {}
     output = subprocess.run(
         command(name) + ["--runtime-info"], env=environment(name), capture_output=True, text=True, timeout=60, check=True

@@ -100,8 +100,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help=(
             "Rebuild every per-suite report, regardless of whether one is already in the database. "
-            "The default reuses stored reports verbatim and only builds the ones "
-            "that are missing."
+            "The default reuses stored reports and only builds the ones that are "
+            "missing or were made by an older version of the report."
         ),
     )
     for spec in _SUITES:
@@ -118,103 +118,36 @@ def _namespace_for(spec: _SuiteSpec, database: Path, args: argparse.Namespace) -
     return namespace
 
 
-def _empty_state_for(spec: _SuiteSpec, database: Path, suite: str, message: str) -> tuple[str, str, str | None]:
-    """Translate a per-suite ``short_circuit`` message into ``SuiteTab`` fields.
+def _empty_state_for(spec: _SuiteSpec, message: str) -> tuple[str, str]:
+    """The reason and the command for a suite tab without results.
 
-    Two flavours in order:
-
-    * missing database → ``short_circuit`` returns ``(1, msg)``, message
-      names the ``new_cli``;
-    * zero rows, no failures → ``(0, msg)``, message names the
-      ``sample_cli``.
-
-    The renderer wants the *what* and the *fix*, not the exact exit
-    code (the index page is rendered either way); the count line gets a
-    best-effort string when the message implies one. The database-missing
-    case cannot reach this function — the combined CLI short-circuits
-    on it before the per-suite loop starts.
+    A database without rows for the suite points at its sample command; an
+    unconfigured one at its ``new`` command.
     """
-    if "nothing to render" in message:
-        cli = spec.sample_cli
-        count = _count_for(database, suite)
-    else:
-        cli = spec.new_cli
-        count = None
-    return message, cli, count
-
-
-def _count_for(database: Path, suite: str) -> str | None:
-    """A one-line count from ``database`` for the empty-state card, or ``None``.
-
-    The per-suite messages already say what is missing, but the card
-    also shows the *count* when the database exists and is just empty
-    (``0 row(s)`` for throughput/server_limits, ``73 recorded
-    failure(s)`` for throughput when only failures remain). The verdict
-    itself does not give us the count, so the card reaches a level
-    deeper than ``classify_results`` to print it. The helper swallows
-    every exception — a database that ``short_circuit`` already tolerated
-    must not raise again here and derail the page.
-    """
-    try:
-        verdict = classify_results(database, suite)
-    except Exception:  # noqa: BLE001 - card is optional
-        return None
-    if verdict != "none":
-        return None
-    if suite == "throughput":
-        store = BenchDB(database, suite=suite)
-        if store.results:
-            return None  # shouldn't happen, classify said none
-        return f"{len(store.failures)} recorded failure(s)"
-    if suite == "server_limits":
-        return None
-    return None
+    return message, spec.sample_cli if "nothing to render" in message else spec.new_cli
 
 
 def _report_stored(database: Path, suite: str) -> bool:
-    """``True`` iff ``suite`` already has a report stored in ``database``."""
+    """Whether ``suite`` has a report stored in ``database``."""
     if not database.exists():
         return False
     with closing(BenchDB(database, suite=suite)) as store:
-        return (
-            store._connection.execute("SELECT 1 FROM reports WHERE name = ? AND suite = ?", (store.name, suite)).fetchone()
-            is not None
-        )
+        return store.has_rows("reports")
 
 
-def _should_rebuild(database: Path, suite: str, force: bool) -> bool:
-    """``True`` iff the per-suite report should be regenerated now.
+def _should_rebuild(spec: _SuiteSpec, database: Path, suite: str, force: bool) -> bool:
+    """Whether the suite report must be built now.
 
-    Two cases, in order:
-
-    * ``force=True`` (``--force``): always rebuild, regardless of
-      whether a report is already stored.
-    * ``force=False`` (the default): trust whatever report is already
-      stored in the database — only build a missing one. There is no
-      completeness check: if a previous run produced a page, that page
-      is used verbatim, even if a newer ``sample`` has added rows.
-      ``--force`` is the explicit way to opt in to a rebuild.
-
-    The class verdict (``complete`` | ``partial`` | ``none``) is *not*
-    consulted here — that decision belongs to the index renderer, which
-    uses it to draw the badge. A report left behind by a previous run is
-    treated as authoritative for the rebuild decision. Older subscription and
-    server-capacity pages are regenerated when their report version changes.
+    ``--force`` always rebuilds. Otherwise a stored report is reused, unless the
+    suite marks its reports with a ``REPORT_MARKER`` and the stored one lacks
+    the current marker, because an older version of the suite built it.
     """
     if force:
         return True
-    if suite in ("subscription", "server_capacity"):
-        if suite == "subscription":
-            from bench.counter_report import REPORT_MARKER
-        else:
-            from server_capacity.show import REPORT_MARKER
-
-        with closing(BenchDB(database, suite=suite)) as store:
-            row = store._connection.execute(
-                "SELECT substr(content, 1, 4096) FROM reports WHERE name = ? AND suite = ?", (store.name, suite)
-            ).fetchone()
-            return row is None or REPORT_MARKER.encode() not in row[0]
-    return not _report_stored(database, suite)
+    with closing(BenchDB(database, suite=suite)) as store:
+        start = store.report_start()
+    marker = getattr(spec.module, "REPORT_MARKER", None)
+    return start is None or (marker is not None and marker.encode() not in start)
 
 
 def _tab_for(spec: _SuiteSpec, database: Path, suite: str, args: argparse.Namespace) -> SuiteTab:
@@ -240,10 +173,10 @@ def _tab_for(spec: _SuiteSpec, database: Path, suite: str, args: argparse.Namesp
     short = short_circuit(database, suite, spec.new_cli, spec.sample_cli)
     if short is not None:
         message = short[1]
-        reason, cli, count = _empty_state_for(spec, database, suite, message)
-        return SuiteTab(suite=suite, state="none", reason=reason, recovery_cli=cli, document_count=count)
+        reason, cli = _empty_state_for(spec, message)
+        return SuiteTab(suite=suite, state="none", reason=reason, recovery_cli=cli)
 
-    if not _should_rebuild(database, suite, force=args.force):
+    if not _should_rebuild(spec, database, suite, force=args.force):
         # Reuse the stored report. Classify against the database so the
         # tab badge reflects the current verdict (a previous run might
         # have left a fresh report behind for a database that is now
@@ -263,8 +196,8 @@ def _tab_for(spec: _SuiteSpec, database: Path, suite: str, args: argparse.Namesp
         # had data, the latest sample has none): drop the iframe and
         # show the empty-state card so the page does not embed a stale
         # page whose body contradicts the database's current verdict.
-        reason, cli, count = _empty_state_for(spec, database, suite, f"{database} has nothing to render")
-        return SuiteTab(suite=suite, state="none", reason=reason, recovery_cli=cli, document_count=count)
+        reason, cli = _empty_state_for(spec, f"{database} has nothing to render")
+        return SuiteTab(suite=suite, state="none", reason=reason, recovery_cli=cli)
 
     namespace = _namespace_for(spec, database, args)
     try:
@@ -284,6 +217,7 @@ def _tab_for(spec: _SuiteSpec, database: Path, suite: str, args: argparse.Namesp
         return SuiteTab(
             suite=suite,
             state="partial",
+            report_filename=spec.report_name if _report_stored(database, suite) else None,
             reason=f"{spec.report_name} rendered with degraded data",
             recovery_cli=spec.sample_cli,
         )
@@ -301,7 +235,7 @@ def _summarise_issues(tabs: list[SuiteTab]) -> str:
     """A ``stderr`` summary listing every ``partial`` tab and its fix.
 
     ``none`` tabs are *not* listed here: ``none`` is the "no results yet"
-    state (an empty bench document or a document that does not exist yet),
+    state (an empty database or one that does not exist yet),
     and the index page already shows a friendly empty-state card for it
     on its own. The ``partial`` state is the only verdict that means
     "the page rendered but something is wrong with the data"; that is
@@ -384,23 +318,33 @@ def _show(args) -> int:
 
     tabs = build_tabs(database, args)
 
-    page = render_index_page(database.name, tabs)
+    from bench.overview import build_overview
+    from bench.summary import render_summary, summary_data
+    from common.report import plotly_tag
+
+    measured = [suite for suite, tab in zip(SHOW_SUITES, tabs) if tab.state != "none"]
+    overview = build_overview(database, measured)
+    data = summary_data(database, overview.run_name) if overview else None
+    page = render_index_page(
+        database.name,
+        tabs,
+        overview,
+        summary=render_summary(data) if data else "",
+        head=plotly_tag(args.cdn) if data else "",
+    )
     with closing(BenchDB(database, suite=_INDEX_SUITE)) as store:
         store.put_report(page)
 
+    # An incomplete suite is reported and gives a non-zero exit code, but its
+    # report is still served: it shows what was measured, with a notice.
+    status = 0
     if _has_issues(tabs):
         print(_summarise_issues(tabs), file=sys.stderr)
-        return 2
+        status = 2
 
     if args.build_only:
-        return 0
+        return status
 
-    # No-server exit codes are pinned above; serving happens on the
-    # complete-or-empty happy path (no ``partial`` tabs to flag).
-    # Serving with a degraded page open in a tab would just put the
-    # user face-to-face with the same message the empty-state card on
-    # the index already carries.
-    #
     # Every report lives only in the database (index included), but the
     # index page's tabs are same-origin iframes that reference each
     # per-suite report by relative filename, so serving needs all of them
@@ -414,12 +358,12 @@ def _show(args) -> int:
         destination = working_dir / "index.html"
         destination.write_text(page, encoding="utf-8")
         for suite, tab in zip(SHOW_SUITES, tabs):
-            if tab.state == "complete" and tab.report_filename:
+            if tab.state != "none" and tab.report_filename:
                 with closing(BenchDB(database, suite=suite)) as store:
                     store.export_report(working_dir / tab.report_filename)
         with closing(BenchDB(database, suite="")) as store:
             serve(destination, args.port)
-    return 0
+    return status
 
 
 if __name__ == "__main__":

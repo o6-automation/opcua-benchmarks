@@ -80,21 +80,14 @@ def resume_schedule(schedule: Schedule, name: str) -> Schedule:
                 with closing(BenchDB(path, suite=suite, name=name)) as store:
                     metadata = store.stored_metadata
                     unfinished = bool(store.failures) or metadata.get("complete") is False or metadata.get("partial") is True
-                    if _SUITE_SPECS[suite].has_pending is not None:
-                        unfinished |= _SUITE_SPECS[suite].has_pending(path, store)
-                    if suite == "subscription" and not unfinished:
-                        from subscription.amend import amended_plan, saved_cases
-
-                        planned_uniform, planned_cases = amended_plan(path, store)
-                        unfinished = planned_uniform != store.get_config(suite)[0] or planned_cases != saved_cases(store)
+                    if not unfinished and _SUITE_SPECS[suite].has_pending is not None:
+                        unfinished = _SUITE_SPECS[suite].has_pending(path, store)
                     uniform, _ = store.get_config(suite)
                     stored_samples = uniform.get("samples")
                     if stored_samples is not None and stored_samples < config.samples:
                         unfinished = True
-                    has_results = store._connection.execute(
-                        "SELECT 1 FROM results WHERE name = ? AND suite = ? LIMIT 1", (name, suite)
-                    ).fetchone()
-                    if not has_results and metadata.get("complete") is not True and metadata.get("partial") is not False:
+                    saved_unfinished = metadata.get("complete") is not True and metadata.get("partial") is not False
+                    if not store.has_rows("results") and saved_unfinished:
                         unfinished = True
                     samples = max(config.samples, metadata.get("requested_samples", config.samples))
                 suites.append((suite, replace(config, enabled=config.enabled and unfinished, amend=True, samples=samples)))

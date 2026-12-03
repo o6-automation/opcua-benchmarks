@@ -28,4 +28,5 @@ OOM priority so excessive load preferentially terminates benchmark processes.
 Latency histograms and error counts accompany throughput; high request rates
 with errors should not be treated as usable capacity.
 
-See [setup and runtime limitations](../README.md).
+See the [measurement conditions](../README_DEV.md#suites) that apply to every
+suite.

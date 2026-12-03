@@ -24,15 +24,53 @@ import difflib
 import json
 import sys
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from common.bench_db import BenchDB
+from common.runner import confirm
 from common.suites import SUITE_OPTIONS, ConfigOption
 
 _DEFAULT_DB = Path("bench.db")
 
 _HELP_TABLE_INDENT = "    "
+
+
+def seed_missing_settings(store: BenchDB, suite: str, options: dict[str, ConfigOption]) -> None:
+    """Save the declared default of every setting the suite has not saved yet; keep the others."""
+    uniform, varying = store.get_config(suite)
+    for name, option in options.items():
+        if name not in uniform and name not in varying:
+            store.set_config(suite, name, json.dumps(option.default))
+
+
+def write_default_settings(database: Path, suite: str, options: dict[str, ConfigOption]) -> int:
+    """``python -m bench.<suite> new``: save every declared default.
+
+    Asks first when the suite already has all of them, because a narrowed
+    configuration is work to redo; results are never touched. Settings
+    without a default are written by the runner.
+    """
+    defaults = {name: option.default for name, option in options.items() if option.default is not None}
+    with closing(BenchDB(database, suite=suite)) as store:
+        stored = store.stored_options()
+        if stored and stored >= set(defaults):
+            print(
+                f"{database} already has {len(stored)} configured option(s) for suite {suite!r}; "
+                f"it holds {store.count_rows('results')} measured configuration(s).",
+                file=sys.stderr,
+            )
+            if not confirm("Overwrite them with the default values?"):
+                print(
+                    f"Left unchanged. Use 'python -m bench.{suite} config <db> <name> <value>' to edit individual options.",
+                    file=sys.stderr,
+                )
+                return 1
+        for name, value in defaults.items():
+            store.set_config(suite, name, json.dumps(value))
+    print(f"Wrote {len(defaults)} option(s) to {database}", file=sys.stderr)
+    return 0
 
 
 def _did_you_mean(typo: str, candidates: Sequence[str]) -> str:

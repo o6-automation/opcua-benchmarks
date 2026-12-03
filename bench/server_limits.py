@@ -28,10 +28,12 @@ from common.config_cli import add_config_subparser, run_from_namespace as config
 from common.report import named_report
 from common.sample import named_sample
 from common.report import add_serve_arguments, short_circuit, store_and_serve
+from common.report import plotly_tag as report_plotly_tag
 from server_limits import run, show
 from server_limits.run import MIN_SAMPLES
 
 REPORT_NAME = "server_limits.html"
+REPORT_MARKER = show.REPORT_MARKER  # bench.show rebuilds stored reports of an older layout
 DATABASE_NAME = "bench.db"
 
 
@@ -181,9 +183,7 @@ def cmd_show(args: argparse.Namespace) -> int:
         print(error, file=sys.stderr)
         return 1
     payload = show.build_payload(metadata, results, failures)
-    plotly_tag = (
-        f'<script src="{show.PLOTLY_CDN}" charset="utf-8"></script>' if args.cdn else f"<script>{show.get_plotlyjs()}</script>"
-    )
+    plotly_tag = report_plotly_tag(args.cdn)
     page = show.build_page(metadata, payload, uniform, plotly_tag)
     store_and_serve(
         args.db,

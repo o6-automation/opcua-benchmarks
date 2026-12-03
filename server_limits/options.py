@@ -28,10 +28,12 @@ from common.options import (
     varying,
     whole_number,
 )
+from common.sdk_workers import names as server_programs
 
 
-_IMPLEMENTATIONS: tuple[str, ...] = (
-    "open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua", "milo", "s2opc", "gopcua", "node-opcua-fronts", "async-opcua"
+# The built-in SDKs, then the server programs from the SDK list (common/sdks.py).
+_IMPLEMENTATIONS: tuple[str, ...] = ("open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua") + server_programs(
+    "server_limits"
 )
 _MIN_SAMPLES = 7
 _SAMPLES_DEFAULT = 7
@@ -44,7 +46,7 @@ OPTIONS: dict[str, ConfigOption] = {
         coerce=varying(one_of(*_IMPLEMENTATIONS)),
         help=(
             "Server implementations to push to their limit, each measured against the "
-            "same fixed open62541 C client. ua-dotnet, node-opcua, milo, s2opc, gopcua, node-opcua-fronts and async-opcua are opt-in. "
+            "same fixed open62541 C client. ua-dotnet, node-opcua and the server-only SDKs from common/sdks.py are opt-in. "
             "Delete the ones you do not want measured."
         ),
     ),

@@ -21,10 +21,8 @@ The CLI front end for the throughput suite. A single shared ``bench.db``
 holds this suite's config rows and its slice of the results — the
 measurements and, once built, the rendered report under a fixed name
 (``throughput.html``) — so the database is the complete record of one
-comparison run. The actual measurement and report-building logic lives in
-:mod:`throughput.run` and :mod:`throughput.show`, unchanged; this module
-only wires their existing ``cmd_new``/``cmd_sample``/report-building
-functions to argv.
+comparison run. Measurement and report logic live in :mod:`throughput.run`
+and :mod:`throughput.show`; this module maps the command line to them.
 """
 
 from __future__ import annotations
@@ -38,9 +36,11 @@ from common.config_cli import add_config_subparser, run_from_namespace as config
 from common.report import named_report
 from common.sample import named_sample
 from common.report import add_serve_arguments, short_circuit, store_and_serve
+from common.report import plotly_tag as report_plotly_tag
 from throughput import run, show
 
 REPORT_NAME = "throughput.html"
+REPORT_MARKER = show.REPORT_MARKER  # bench.show rebuilds stored reports of an older layout
 DATABASE_NAME = "bench.db"
 
 
@@ -173,9 +173,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError, sqlite3.Error) as error:
         print(error, file=sys.stderr)
         return 1
-    plotly_tag = (
-        f'<script src="{show.PLOTLY_CDN}" charset="utf-8"></script>' if args.cdn else f"<script>{show.get_plotlyjs()}</script>"
-    )
+    plotly_tag = report_plotly_tag(args.cdn)
     page = show.build_page(metadata, uniform, rows, failures, show.series_palette(rows), plotly_tag)
     note = f", {len(failures)} recorded failure(s)" if failures else ""
     store_and_serve(args.db, "throughput", REPORT_NAME, page, args, f"from {len(rows)} result(s){note} in {args.db}")

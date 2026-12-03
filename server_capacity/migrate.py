@@ -21,39 +21,39 @@ import json
 import sqlite3
 
 from common.backup import verified_backup, verify_snapshot, writer_transaction
+from common.migration import changed_schedules, has_suite, rename_suite, rows_per_suite
 
 OLD = "server_limits_simple"
 NEW = "server_capacity"
-TABLES = ("config", "schedule_config", "benchmark_config", "results", "failures", "skipped", "metadata", "profiles", "reports")
+
+
+def migrate_schedule(encoded):
+    """Rename the old suite in one saved schedule."""
+    schedule = json.loads(encoded)
+    if schedule is None:
+        return encoded
+    changed = False
+    for entry in schedule.get("entries", []):
+        suites = entry["suites"]
+        if OLD in suites:
+            if NEW in suites:
+                raise ValueError("Both suite names exist in a saved schedule")
+            suites[NEW] = suites.pop(OLD)
+            changed = True
+    return json.dumps(schedule) if changed else encoded
 
 
 def migrate(database):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
         with writer_transaction(connection):
-            old = any(connection.execute(f"SELECT 1 FROM {t} WHERE suite=? LIMIT 1", (OLD,)).fetchone() for t in TABLES)
-            if not old:
+            counts = rows_per_suite(connection)
+            if not has_suite(counts, OLD):
                 return None
-            if any(connection.execute(f"SELECT 1 FROM {t} WHERE suite=? LIMIT 1", (NEW,)).fetchone() for t in TABLES):
+            if has_suite(counts, NEW):
                 raise ValueError("Both suite names exist; refusing to merge evidence. Keep them in separate databases.")
-            schedules = []
-            for name, encoded in connection.execute("SELECT name, schedule FROM benchmarks WHERE schedule IS NOT NULL"):
-                schedule = json.loads(encoded)
-                if schedule is None:
-                    continue
-                changed = False
-                for entry in schedule.get("entries", []):
-                    suites = entry["suites"]
-                    if OLD in suites:
-                        if NEW in suites:
-                            raise ValueError("Both suite names exist in a saved schedule")
-                        suites[NEW] = suites.pop(OLD)
-                        changed = True
-                if changed:
-                    schedules.append((json.dumps(schedule), name))
+            schedules = changed_schedules(connection, migrate_schedule)
             backup = verified_backup(connection)
-            for table in TABLES:
-                connection.execute(f"UPDATE {table} SET suite=? WHERE suite=?", (NEW, OLD))
-            connection.executemany("UPDATE benchmarks SET schedule=? WHERE name=?", schedules)
+            rename_suite(connection, OLD, NEW, schedules)
             for name, encoded in connection.execute("SELECT name, value FROM metadata WHERE suite=?", (NEW,)).fetchall():
                 value = json.loads(encoded)
                 value["method"] = "legacy_grid"
@@ -63,6 +63,5 @@ def migrate(database):
             connection.execute(
                 "DELETE FROM config WHERE suite=? AND option IN ('clients', 'outstanding', 'duration_ms')", (NEW,)
             )
-            connection.execute("DELETE FROM reports WHERE suite IN (?, 'index')", (NEW,))
             verify_snapshot(connection)
         return str(backup)

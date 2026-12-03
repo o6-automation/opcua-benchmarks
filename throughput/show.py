@@ -15,9 +15,9 @@
 #
 #    Copyright 2026 (c) o6 Automation GmbH (Author: Daniel Opitz)
 
-"""Render an interactive Plotly report from a throughput bench document.
+"""Render an interactive Plotly report from the throughput results in a bench.db.
 
-Reads the bench document written by ``bench.throughput sample`` and emits a
+Reads the results written by ``python -m bench.throughput sample`` and emits a
 single self-contained HTML file: plotly.js, the measurements, and the control
 logic are all inlined, so the report can be copied around or attached to a
 mail without losing its interactivity.
@@ -26,11 +26,12 @@ The report answers four questions, one chart each, all scoped by one shared
 control row:
 
 1. Who is fastest?              ranking bar
-2. Client cost or server cost?  5x5 heatmap over the pairing matrix
+2. Client cost or server cost?  heatmap over the pairing matrix
 3. Does it hold under load?     throughput vs. concurrent clients
 4. What does a feature cost?    ratio bars (encryption / pipelining / vs. C)
 
 plus a read-vs-write scatter that justifies not faceting on the operation.
+A chart whose axis has only one value in the run is left out.
 """
 
 from __future__ import annotations
@@ -39,21 +40,12 @@ import json
 from pathlib import Path
 
 import plotly.graph_objects as go
-from plotly.offline import get_plotlyjs
 
+from common import theme
 from common.bench_db import BenchDB
-from common.sdk_workers import LABELS as SDK_LABELS, NAMES as SDK_NAMES
-
-# Keep the named sizes in one place: the runner resolves them to element
-# counts, and the report turns them back into "array hd" for its labels.
-NAMED_ARRAY_SIZES = {
-    "vga": 640 * 480,
-    "hd": 1280 * 720,
-    "full_hd": 1920 * 1080,
-    "4k": 3840 * 2160,
-}
-
-PLOTLY_CDN = "https://cdn.plot.ly/plotly-3.0.1.min.js"
+from common.sdk_workers import NAMES as SDK_NAMES
+from common.sdks import all_sdks, labels as sdk_labels
+from throughput.benchmark_common import NAMED_ARRAY_SIZES
 
 # Implementations ordered best-known-first; this fixes the heatmap axes and the
 # categorical color slots, so a pair keeps its hue no matter what is filtered.
@@ -146,41 +138,16 @@ SERIES_DARK: tuple[str, ...] = (
 # dark surface flips the anchor so "more" is still the louder end.
 SEQUENTIAL = ("#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b")
 
-THEMES: dict[str, dict[str, str]] = {
-    "light": {
-        "surface": "#fcfcfb",
-        "plane": "#f9f9f7",
-        "primary": "#0b0b0b",
-        "secondary": "#52514e",
-        "muted": "#898781",
-        "grid": "#e1e0d9",
-        "axis": "#c3c2b7",
-        "border": "rgba(11,11,11,0.10)",
-        "hover": "#ffffff",
-    },
-    "dark": {
-        "surface": "#1a1a19",
-        "plane": "#0d0d0d",
-        "primary": "#ffffff",
-        "secondary": "#c3c2b7",
-        "muted": "#898781",
-        "grid": "#2c2c2a",
-        "axis": "#383835",
-        "border": "rgba(255,255,255,0.10)",
-        "hover": "#242422",
-    },
-}
+# Colours from common/theme.py; the page and its charts read them from here.
+THEMES: dict[str, dict[str, str]] = {"light": dict(theme.LIGHT), "dark": dict(theme.DARK)}
 
 FONT_STACK = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 
-IMPL_LABELS = {
-    "open62541": "open62541 (C)",
-    "o6-python": "o6\\Python",
-    "asyncua": "asyncua",
-    "ua-dotnet": "OPC Foundation (.NET)",
-    "node-opcua": "node-opcua (Node.js, single thread)",
-    **SDK_LABELS,
-}
+# Names from the SDK list (common/sdks.py).
+IMPL_LABELS = sdk_labels()
+
+# Marks the layout version; bench.show rebuilds a stored report without it.
+REPORT_MARKER = '<meta name="throughput-report" content="3">'
 
 
 def payload_shape(token: object) -> tuple[int, int] | None:
@@ -250,7 +217,7 @@ def load_document(database_path: Path) -> tuple[dict, dict, list[dict], list[dic
     everything else a chart needs is derived here: the operation and mode, the
     pairing, the payload shape, and how short of its sample target the row is.
     The target is the suite's ``samples`` config option, which is the run's
-    record of what ``run.py sample <n>`` asked for; it and the rows and
+    record of what ``python -m bench.throughput sample <n>`` asked for; it and the rows and
     failures themselves all live in the suite's slice of ``database_path``.
     """
     store = BenchDB(database_path, suite="throughput")
@@ -390,18 +357,18 @@ def series_palette(rows: list[dict]) -> list[dict]:
     present = {row["pair"] for row in rows}
     ordered = [pair for pair in PAIR_ORDER if pair in present]
     ordered += sorted(present - set(PAIR_ORDER))
+    # One client for every server, as in the server benchmark: colour each
+    # pairing by its server SDK, the same colours as the published charts.
+    one_client = len({pair.partition("/")[0] for pair in ordered}) == 1
+    sdk_colors = {sdk.name: sdk.plot_color for sdk in all_sdks()}
     entries = []
     for index, pair in enumerate(ordered):
         client, _, server = pair.partition("/")
-        entries.append(
-            {
-                "pair": pair,
-                "client": client,
-                "server": server,
-                "light": SERIES_LIGHT[PAIR_ORDER.index(pair) if pair in PAIR_ORDER else index % len(SERIES_LIGHT)],
-                "dark": SERIES_DARK[PAIR_ORDER.index(pair) if pair in PAIR_ORDER else index % len(SERIES_DARK)],
-            }
-        )
+        slot = PAIR_ORDER.index(pair) if pair in PAIR_ORDER else index
+        light, dark = SERIES_LIGHT[slot % len(SERIES_LIGHT)], SERIES_DARK[slot % len(SERIES_DARK)]
+        if one_client and server in sdk_colors:
+            light = dark = sdk_colors[server]
+        entries.append({"pair": pair, "client": client, "server": server, "light": light, "dark": dark})
     return entries
 
 
@@ -457,7 +424,6 @@ def build_theme_payload() -> dict:
 
 
 CSS = """
-:root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -470,24 +436,6 @@ body {
   min-height: 100vh;
   background: var(--plane);
   color: var(--primary);
-  color-scheme: light;
-  --surface: #fcfcfb; --plane: #f9f9f7; --primary: #0b0b0b; --secondary: #52514e;
-  --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
-  --accent: #2a78d6; --ghost: rgba(11,11,11,0.05);
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-    --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-    --accent: #3987e5; --ghost: rgba(255,255,255,0.07);
-  }
-}
-:root[data-theme="dark"] .viz-root {
-  color-scheme: dark;
-  --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-  --accent: #3987e5; --ghost: rgba(255,255,255,0.07);
 }
 .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 72px; }
 header.page { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
@@ -603,7 +551,8 @@ const PLOT_CONFIG = {
   modeBarButtonsToRemove: ['select2d', 'lasso2d', 'autoScale2d', 'toggleSpikelines'],
 };
 
-const IMPL_LABEL = __IMPL_LABELS__;
+// An SDK this checkout does not list (saved by another one) shows its name.
+const IMPL_LABEL = new Proxy(__IMPL_LABELS__, { get: (labels, name) => (name in labels ? labels[name] : name) });
 const POLICY_LABEL = { none: 'SecurityPolicy None', enc: 'Basic256Sha256' };
 const colorOf = new Map(SERIES.map((s) => [s.pair, s]));
 const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
@@ -720,7 +669,7 @@ function plottedBand(row) {
 }
 
 function unitLabel() {
-  if (state.scale === 'rel') return isLatency() ? '× baseline latency' : '× C baseline';
+  if (state.scale === 'rel') return isLatency() ? '× open62541 latency' : '× open62541';
   if (isLatency()) return 'µs per service call';
   return isData() ? 'megabytes per second' : 'service calls per second';
 }
@@ -749,9 +698,12 @@ function fmtRatio(v) {
   return (v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(2)) + '×';
 }
 
+// With one client for every pairing, as in the server benchmark, a pairing is named by its server.
+const ONE_CLIENT = new Set(SERIES.map((s) => s.client)).size === 1;
 const pairLabel = (pair) => {
   const s = colorOf.get(pair);
-  return s ? IMPL_LABEL[s.client] + ' → ' + IMPL_LABEL[s.server] : pair;
+  if (!s) return pair;
+  return ONE_CLIENT ? IMPL_LABEL[s.server] : IMPL_LABEL[s.client] + ' → ' + IMPL_LABEL[s.server];
 };
 
 /* --------------------------------------------------------------- theming */
@@ -1703,7 +1655,8 @@ function renderCard(card) {
 
 function render() {
   syncControls();
-  for (const card of CARDS) renderCard(card);
+  // A card is left out of the page when its axis has only one value in the run.
+  for (const card of CARDS) if (document.getElementById('card-' + card.id)) renderCard(card);
   writeHash();
 }
 
@@ -1778,14 +1731,6 @@ function wire() {
       if (tableOpen.has(id)) tableOpen.delete(id); else tableOpen.add(id);
       tableButton.setAttribute('aria-pressed', tableOpen.has(id) ? 'true' : 'false');
       renderCard(CARDS.find((c) => c.id === id));
-      return;
-    }
-    const themeButton = event.target.closest('[data-themetoggle]');
-    if (themeButton) {
-      const next = activeTheme() === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      themeButton.textContent = next === 'dark' ? 'Light theme' : 'Dark theme';
-      render();
     }
   });
 
@@ -1848,8 +1793,21 @@ def build_page(
             f'<div class="seg" role="group" aria-label="{group_label}">{buttons}</div></div>'
         )
 
+    # A ratio needs both of its sides measured; one without data gets no button.
+    ratio_choices = [
+        choice
+        for choice, measured in (
+            (("security", "Encryption", "Basic256Sha256 divided by SecurityPolicy None"), len(options["sec"]) > 1),
+            (("pipeline", "Pipelining", "async divided by sync"), len(options["mode"]) > 1),
+            (
+                ("baseline", "vs open62541", "This pairing divided by open62541 on both sides"),
+                any(row["pair"] == BASELINE_PAIR for row in rows),
+            ),
+        )
+        if measured
+    ]
     op_choices = [(v, v.capitalize(), f"Benchmark the {v} service") for v in options["op"]]
-    mode_choices = [(v, v, "One request at a time" if v == "sync" else "Up to 32 requests in flight") for v in options["mode"]]
+    mode_choices = [(v, v, "One request at a time" if v == "sync" else "Many requests in flight") for v in options["mode"]]
     sec_choices = [
         (
             v,
@@ -1889,7 +1847,7 @@ def build_page(
                 "scale",
                 [
                     ("abs", "Absolute", "Measured values"),
-                    ("rel", "× C", "Normalised to the open62541 C client and server"),
+                    ("rel", "vs open62541", "Relative to open62541 on both sides"),
                 ],
             ),
             segment(
@@ -1902,52 +1860,55 @@ def build_page(
             ),
             '<div class="group"><div class="seg">'
             '<button type="button" data-toggle="whiskers" title="Show the min-max range '
-            'across samples">Whiskers</button></div></div>',
-            segment(
-                "Ratio",
-                "ratio",
-                [
-                    ("security", "Encryption", "Basic256Sha256 divided by SecurityPolicy None"),
-                    ("pipeline", "Pipelining", "async divided by sync"),
-                    ("baseline", "vs C", "This pairing divided by the C client and server"),
-                ],
-            ),
+            'across samples">Spread</button></div></div>',
+            segment("Ratio", "ratio", ratio_choices),
         ]
     )
 
+    one_client = len({entry["client"] for entry in series}) == 1
+
+    def chip_label(entry: dict) -> str:
+        server = escape(IMPL_LABELS.get(entry["server"], entry["server"]))
+        return server if one_client else f'{escape(IMPL_LABELS.get(entry["client"], entry["client"]))} &rarr; {server}'
+
     chips = "".join(
         f'<button type="button" class="chip" data-pair="{escape(entry["pair"])}">'
-        f'<span class="sw" style="background:{entry["light"]}"></span>'
-        f'{escape(IMPL_LABELS.get(entry["client"], entry["client"]))} &rarr; '
-        f'{escape(IMPL_LABELS.get(entry["server"], entry["server"]))}</button>'
+        f'<span class="sw" style="background:{entry["light"]}"></span>{chip_label(entry)}</button>'
         for entry in series
     )
-
-    cards = "".join(
-        card_html(identifier, number, title, question)
-        for identifier, number, title, question in (
-            ("ranking", "1", "Who is fastest?", "one bar per pairing, in the selected slice"),
-            (
-                "heatmap",
-                "2",
-                "Is that the client or the server?",
-                "the pairing matrix, one cell per combination",
-            ),
-            ("scaling", "3", "Does it hold under load?", "throughput against concurrent clients"),
-            ("ratio", "4", "What does the feature cost?", "ratios against 1.0"),
-            (
-                "payload",
-                "5",
-                "What do batching and arrays buy?",
-                "megabytes per second against payload size, with a power-law fit",
-            ),
-            (
-                "operation",
-                "†",
-                "Does read vs. write matter?",
-                "the check behind parking the operation axis",
-            ),
+    # Picking by client or server only means something with several clients.
+    presets = '<button type="button" data-preset="all">All</button>'
+    if not one_client:
+        presets += (
+            '\n    <button type="button" data-preset="self">Same SDK on both sides</button>'
+            '\n    <button type="button" data-preset="client">One client</button>'
+            '\n    <button type="button" data-preset="server">One server</button>'
         )
+
+    card_specs = [
+        ("ranking", "Who is fastest?", "one bar per pairing, in the selected slice"),
+        ("heatmap", "Is that the client or the server?", "the pairing matrix, one cell per combination"),
+        ("scaling", "Does it hold under load?", "throughput against concurrent clients"),
+        ("ratio", "What does the feature cost?", "ratios against 1.0"),
+        ("payload", "What do batching and arrays buy?", "megabytes per second against payload size, with a power-law fit"),
+        ("operation", "Does read vs. write matter?", "the check behind parking the operation axis"),
+    ]
+    # A card whose axis has only one value in this run would be empty, so it is
+    # left out. The server benchmarks, for example, measure one client SDK
+    # (open62541), one client count, one payload and reads only.
+    one_value = {
+        "heatmap": len({row["client"] for row in rows}) <= 1,
+        "scaling": len(options["n"]) <= 1,
+        "payload": len(options["payloads"]) <= 1,
+        "operation": len(options["op"]) <= 1,
+        "ratio": not ratio_choices,
+    }
+    card_specs = [spec for spec in card_specs if not one_value.get(spec[0], False)]
+    # Numbered in page order; the read-vs-write check is a footnote (†).
+    numbers = iter(range(1, len(card_specs) + 1))
+    cards = "".join(
+        card_html(identifier, "†" if identifier == "operation" else str(next(numbers)), title, question)
+        for identifier, title, question in card_specs
     )
 
     machine = metadata.get("cpu_model") or "unknown CPU"
@@ -1997,40 +1958,31 @@ def build_page(
     return f"""<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8">{REPORT_MARKER}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OPC UA client/server benchmark — {escape(host)}</title>
-<style>{css}</style>
+<style>{theme.css()}{css}{theme.LOGO_CSS}</style>
 </head>
 <body>
 <div class="viz-root">
 <div class="wrap">
 <header class="page">
-  <div>
-    <h1>OPC UA client/server throughput</h1>
-    <p>{escape(str(len(rows)))} measured configurations across
-    {escape(str(len(series)))} client/server pairings, read and write, sync and async,
-    plaintext and SignAndEncrypt, 1 to {escape(str(max(options['n'])))} concurrent clients.
-    Every chart below reads from the same control row.{failure_note}</p>
-  </div>
-  <div class="spacer"></div>
-  <div class="presets"><button type="button" data-themetoggle>Dark theme</button></div>
+  <h1>Throughput</h1>
 </header>
 
 <div class="controls">{controls}</div>
 <div class="legendbar">
   {chips}
   <div class="presets">
-    <button type="button" data-preset="all">All</button>
-    <button type="button" data-preset="self">Same impl</button>
-    <button type="button" data-preset="client">Isolate client</button>
-    <button type="button" data-preset="server">Isolate server</button>
+    {presets}
   </div>
 </div>
 
 {cards}
 
 <footer class="page">
+  <p>{escape(str(len(rows)))} measured configurations across {escape(str(len(series)))} pairings.
+  Every chart reads from the same control row.{failure_note}</p>
   <p>Node.js sync mode uses sequential asynchronous I/O with one outstanding service.</p>
   <p class="warnnote"><span class="hatch"></span>A hatched bar or a
   &#9888; in a table marks a provisional median: either the fastest sample was more
@@ -2039,9 +1991,8 @@ def build_page(
   <p>{escape(machine)} · {escape(str(metadata.get('cpu_count_logical', '?')))} logical cores ·
   {escape(str(metadata.get('platform', '')))} · Python {escape(str(metadata.get('python_version', '?')))}
   · {escape(host)} · {escape(stamp)}</p>
-  <p>{escape(run_note)} Generated from <code>run.py sample</code> by
-  <code>throughput/show.py</code>. Every chart has a table view; the current
-  selection lives in the page URL.</p>
+  <p>{escape(run_note)} Every chart has a table view; the current selection
+  lives in the page URL.</p>
 </footer>
 </div>
 </div>
@@ -2068,6 +2019,7 @@ def card_html(identifier: str, number: str, title: str, question: str) -> str:
   </header>
   <p class="scope"></p>
   <div class="plot"></div>
+  {theme.logo_html() if identifier == "ranking" else ""}
   <div class="tablewrap hidden" id="table-{identifier}"></div>
   <p class="caption"></p>
 </section>

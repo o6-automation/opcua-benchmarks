@@ -26,7 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
 
-from bench.config import SUITE_ORDER, Entry, Schedule, db_ready
+from bench.config import SUITE_ORDER, Schedule, db_ready
 from common.extensions import suites
 
 _SUITE_SPECS = {suite.name: suite for suite in suites()}

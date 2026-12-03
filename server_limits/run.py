@@ -19,16 +19,12 @@
 
 from __future__ import annotations
 
-import os
-import sys
-
-if __package__ in (None, ""):  # allow `python server_limits/run.py`
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 import argparse
 import json
+import os
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -37,20 +33,14 @@ from pathlib import Path
 
 from common import dotnet_workers, node_workers, sdk_workers, open62541
 from common.bench_db import BenchDB
+from common.config_cli import write_default_settings
 from common.contract import DEFAULT_ENDPOINT, SERVER_READY
 from common.histogram import BUCKETS as HISTOGRAM_BUCKETS
 from common.histogram import merge as merge_histograms
 from common.histogram import percentile_ms
 from common.oom import CLIENT_OOM_SCORE_ADJ, SERVER_OOM_SCORE_ADJ, child_limits
 from common.progress import Progress
-from common.runner import (
-    confirm,
-    executable,
-    one_of,
-    partition_applicable,
-    positive_fraction,
-    whole_number,
-)
+from common.runner import executable, partition_applicable
 from common.workers import (
     compose_preexec,
     drain,
@@ -61,6 +51,7 @@ from common.workers import (
     teardown_server,
     wait_for_server,
 )
+from server_limits.options import OPTIONS
 
 # Printed by the C hammer client once it has connected and is waiting on the
 # stdin barrier; must match O6_LIMITS_READY_MARKER in open62541/common.h.
@@ -68,10 +59,8 @@ READY_MARKER = "O6_LIMITS_READY"
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH_DIR = Path(__file__).parent
-# The Python servers used to live here, one per suite; they were all strict
-# subsets of one program, so they were collapsed into a single shared
-# program under common/servers/. The runner picks the same executable for
-# every suite; the only thing that changes is --port.
+# Both Python servers are single programs in common/servers/, shared by
+# every suite; only --port differs.
 SERVERS_DIR = ROOT / "common" / "servers"
 O6_SERVER = SERVERS_DIR / "o6_server.py"
 ASYNCUA_SERVER = SERVERS_DIR / "asyncua_server.py"
@@ -93,18 +82,6 @@ def holds_c_binaries(value: object, fields: dict) -> bool | str:
         str(path) for path in (executable(directory, "server"), executable(directory, "hammer_client")) if not path.is_file()
     ]
     return not missing or ("is missing the C benchmark executable(s) " + ", ".join(missing) + " — build them per the README")
-
-
-def within_ladder(other: str, cmp: Callable[[int, int], bool], message: str) -> Callable[[object, dict], bool | str]:
-    """A validator that compares one uniform field against another by name."""
-
-    def validate(value: object, fields: dict) -> bool | str:
-        bound = fields.get(other)
-        if not isinstance(bound, int) or not isinstance(value, int):
-            return True  # the other field's own validator reports the type problem
-        return cmp(value, bound) or message.format(value=value, other=other, bound=bound)
-
-    return validate
 
 
 # The per-suite configuration fields this runner reads from the ``config``
@@ -413,8 +390,7 @@ def run_one_implementation(
     cells that already have rows, and tops each one up to the configured
     ``samples`` count using the stored runs as the kept set. Without
     ``--amend`` (or when ``prior_runs`` is ``None`` / empty) the function
-    falls back to the adaptive walk, which is what it always did before
-    ``--amend`` was added.
+    runs the adaptive walk.
 
     Returns how many load levels were actually measured, which the caller
     needs to keep the progress bar honest: the total is sized for the worst
@@ -700,105 +676,9 @@ def run_one_implementation(
     return measured
 
 
-def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        prog="run.py",
-        description=(
-            "Escalate concurrent load (client processes x async pipeline depth) against "
-            "each OPC UA server implementation, fired by a fixed open62541 C client, until "
-            "it errors, its tail latency blows up, its throughput collapses, or it dies."
-        ),
-    )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    new = subparsers.add_parser("new", help="write a default bench document to <file> and stop")
-    new.add_argument("filename", type=Path)
-
-    sample = subparsers.add_parser(
-        "sample",
-        help="trace every implementation's capacity frontier and write it into <file>",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        epilog=(
-            "<num_samples> is the *kept* samples per cell — the runner fires one extra "
-            "pass and discards the first, so a run "
-            "that stores N samples actually invokes the worker N+1 times per cell. Without "
-            "--amend the run remeasures every cell from scratch; with --amend existing "
-            "rows are kept and topped up to <num_samples>."
-        ),
-    )
-    sample.add_argument(
-        "num_samples",
-        type=int,
-        help="kept samples wanted per cell; existing rows are extended to this many with --amend",
-    )
-    sample.add_argument("filename", type=Path)
-    sample.add_argument(
-        "--amend",
-        action="store_true",
-        help=(
-            "keep existing rows and top them up to <num_samples> instead of remeasuring "
-            "every cell from scratch; the ramp for each implementation visits exactly the "
-            "(clients, outstanding) cells that already have rows in the document"
-        ),
-    )
-    sample.add_argument(
-        "--skip-failed",
-        action="store_true",
-        help=(
-            "leave the configurations recorded under 'failures' alone instead of "
-            "retrying them; useful once a failure is known to be a limit of the "
-            "implementation rather than a flake (needs --amend)"
-        ),
-    )
-
-    args = parser.parse_args(argv)
-    if args.command == "sample":
-        if args.num_samples < MIN_SAMPLES:
-            parser.error(
-                f"num_samples must be at least {MIN_SAMPLES} — the lower bound is what "
-                "the bootstrap-style signal needs to land on"
-            )
-        if args.skip_failed and not args.amend:
-            parser.error("--skip-failed only makes sense with --amend")
-    return args
-
-
 def cmd_new(args: argparse.Namespace) -> int:
-    """Seed the per-suite config rows in ``args.database`` from OPTIONS.
-
-    Asks before overwriting a ``config`` table whose rows already match
-    every declared option — narrowing the matrix by hand is real work to
-    redo. The result tables are untouched either way; when the database
-    already exists, the prompt names what is recorded in it so seeding
-    over a populated store does not read as losing those measurements.
-    """
-    from server_limits.options import OPTIONS
-
-    database = Path(args.database)
-    db = BenchDB(database, suite=SUITE_NAME)
-
-    existing_rows = {row[0] for row in db._connection.execute("SELECT option FROM config WHERE suite = ?", (SUITE_NAME,))}
-    expected = set(OPTIONS)
-    if expected and existing_rows and existing_rows >= expected:
-        result_rows = db.results
-        held = f"{database} holds {len(result_rows)} measured cell(s)." if result_rows else f"{database} holds no results yet."
-        print(
-            f"{database} already has {len(existing_rows)} configured option(s) for suite {SUITE_NAME!r}. {held}",
-            file=sys.stderr,
-        )
-        if not confirm("Overwrite them with the default values?"):
-            print(
-                "Left unchanged. Use 'python -m bench.server_limits config <db> <name> <value>' " "to edit individual options.",
-                file=sys.stderr,
-            )
-            return 1
-
-    seeded = 0
-    for name, option in OPTIONS.items():
-        db.set_config(SUITE_NAME, name, json.dumps(option.default))
-        seeded += 1
-    print(f"Wrote {seeded} option(s) to {database}", file=sys.stderr)
-    return 0
+    """Save every declared default setting, asking before overwriting a configured suite."""
+    return write_default_settings(Path(args.database), SUITE_NAME, OPTIONS)
 
 
 def _clear_failures_for(store: BenchDB, implementations: set[str]) -> None:
@@ -883,10 +763,9 @@ def cmd_sample(args: argparse.Namespace) -> int:
     # feeds them to ``run_one_implementation`` as ``prior_runs``; without
     # ``--amend`` every implementation's frontier is remeasured from
     # scratch — the run replaces any stored rows for the listed
-    # implementations, the same as before ``--amend`` was added. Only the
-    # implementations this run covers are dropped; a result for one that is
-    # no longer in the matrix is the store's record of it and is left
-    # alone.
+    # implementations. Only the implementations this run covers are
+    # dropped; a result for one outside the matrix is the store's record of
+    # it and is left alone.
     remeasured = set(implementations)
     dropped = [
         key
@@ -1063,16 +942,3 @@ def cmd_sample(args: argparse.Namespace) -> int:
     if store.failures:
         print(f"{len(store.failures)} failure(s) recorded; see 'failures' in {args.database}", file=sys.stderr)
     return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse_arguments(argv)
-    if args.command == "new":
-        return cmd_new(args)
-    if args.command == "sample":
-        return cmd_sample(args)
-    return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

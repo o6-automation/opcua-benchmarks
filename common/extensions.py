@@ -35,21 +35,79 @@ class Suite:
     run_parameters: tuple[str, ...] = ("enabled", "samples", "amend", "skip_failed")
     classify: Callable | None = None
     has_pending: Callable | None = None
+    # How the combined report names and describes the suite.
+    title: str = ""
+    description: str = ""
+    # Its sample command needs --name.
+    requires_name: bool = False
+
+    @property
+    def display_title(self) -> str:
+        return self.title or self.name.replace("_", " ").capitalize()
 
     @property
     def sample_cli(self) -> str:
         count = f" {self.default_samples}" if self.takes_sample_count else ""
-        return f"python -m bench.{self.name} sample{count}"
+        name = " --name <run>" if self.requires_name else ""
+        return f"python -m bench.{self.name} sample{count}{name}"
+
+
+def _results_only(store) -> str:
+    """Failures alone render no report."""
+    return "complete" if store.has_rows("results") else "none"
+
+
+def _results_or_failures(store) -> str:
+    """Incomplete searches render too, so one SDK's failure never hides another SDK's results."""
+    return "complete" if store.has_rows("results") or store.has_rows("failures") else "none"
+
+
+def _searches_saved(store) -> str:
+    """Subscription reports also render a search that so far only saved its progress."""
+    return "complete" if store.has_rows("results") or store.has_rows("failures") or store.stored_metadata else "none"
+
+
+def _subscription_pending(database, store) -> bool:
+    """Whether the current settings add searches to a saved subscription run."""
+    from subscription.amend import amended_plan, saved_cases
+
+    planned_uniform, planned_cases = amended_plan(database, store)
+    return planned_uniform != store.get_config(store.suite)[0] or planned_cases != saved_cases(store)
 
 
 _suites = [
-    Suite("throughput"),
-    Suite("server_limits"),
-    Suite("server_capacity"),
-    Suite("subscription", default_samples=1, run_parameters=("enabled", "amend", "skip_failed")),
+    Suite(
+        "throughput",
+        title="Throughput",
+        description="Read and write rates across client/server pairs, payloads and security policies.",
+    ),
+    Suite(
+        "server_limits",
+        classify=_results_only,
+        title="Server limits",
+        description="Throughput and latency as the number of clients and requests in flight grows.",
+    ),
+    Suite(
+        "server_capacity",
+        requires_name=True,
+        classify=_results_or_failures,
+        title="Server capacity",
+        description="The highest scalar Read rate each server sustains.",
+    ),
+    Suite(
+        "subscription",
+        default_samples=1,
+        run_parameters=("enabled", "amend", "skip_failed"),
+        requires_name=True,
+        classify=_searches_saved,
+        has_pending=_subscription_pending,
+        title="Subscriptions",
+        description="How many monitored items each server keeps up with at a given sampling rate.",
+    ),
 ]
 _projects: list[tuple[str, str, tuple[str, ...]]] = []
 _build_steps: list[Callable[..., bool]] = []
+_sdks: list = []
 _frozen = False
 _project_root = Path(__file__).resolve().parents[1]
 
@@ -104,6 +162,23 @@ def register_build_step(step: Callable[..., bool]) -> None:
     if step in _build_steps:
         raise ValueError("Build step is already registered")
     _build_steps.append(step)
+
+
+def register_sdk(sdk) -> None:
+    """Add a server SDK (a :class:`common.sdks.Sdk`) to the list in common/sdks.py.
+
+    Build flags, the servers every suite accepts, reports and the server
+    benchmarks then include it. Give its build step and fingerprint as
+    "module:function" strings so registering imports nothing else.
+    """
+    _require_registration_open()
+    if any(existing.name == sdk.name for existing in _sdks):
+        raise ValueError(f"SDK {sdk.name!r} is already registered")
+    _sdks.append(sdk)
+
+
+def registered_sdks() -> tuple:
+    return tuple(_sdks)
 
 
 def suites() -> tuple[Suite, ...]:

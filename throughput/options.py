@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+from common.sdk_workers import names as server_programs
 from common.options import (
     ConfigOption,
     one_of,
@@ -46,10 +47,10 @@ _ALL_PAIRS = _DEFAULT_PAIRS | frozenset(
     for server in ("open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua")
     if {"ua-dotnet", "node-opcua"}.intersection((client, server))
 ) | frozenset(
-    # The optional server-only SDKs (common/sdk_workers.py), against every client.
+    # The server programs from the SDK list (common/sdks.py), against every client.
     (client, server)
     for client in ("open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua")
-    for server in ("milo", "s2opc", "gopcua", "node-opcua-fronts", "async-opcua")
+    for server in server_programs("throughput")
 )
 _SECURITY_POLICIES: tuple[str, ...] = ("None", "Basic256Sha256")
 _PAIR_STRINGS: tuple[str, ...] = tuple(sorted(f"{client}:{server}" for client, server in _ALL_PAIRS))
@@ -74,7 +75,7 @@ OPTIONS: dict[str, ConfigOption] = {
             "Client/server pairings to measure, as 'client:server' strings. The first "
             "element is the client implementation, the second the server. "
             "Implementations: open62541, o6-python, asyncua, ua-dotnet and node-opcua (opt-in), plus the "
-            "server-only milo, s2opc, gopcua, node-opcua-fronts and async-opcua (opt-in, as the second element). "
+            "server-only SDKs from common/sdks.py (opt-in, as the second element). "
             "The supported choices are the "
             "whole matrix; defaults retain the seven C/Python pairs. A 'client:server' "
             "combination that is not listed here is not part of the comparison."
@@ -113,10 +114,11 @@ OPTIONS: dict[str, ConfigOption] = {
     "cpu_allocation": ConfigOption(
         kind="uniform",
         default="split",
-        coerce=uniform(one_of("split", "singlecore")),
+        coerce=uniform(one_of("split", "singlecore", "multicore")),
         help=(
             "'split' divides logical CPUs between server and clients. 'singlecore' pins the server to one "
-            "allowed CPU and clients to other physical cores (Linux, at least two physical cores required)."
+            "physical core and 'multicore' to four (MULTICORE_SERVER_CORES in common/workers.py); the clients "
+            "get the remaining physical cores. Both need Linux and at least one more core than the server gets."
         ),
     ),
     "payload": ConfigOption(
@@ -172,7 +174,7 @@ OPTIONS: dict[str, ConfigOption] = {
         default=None,
         coerce=uniform(whole_number(1)),
         help=(
-            "Samples per configuration, as the last 'run.py sample <num_samples>' asked "
+            "Samples per configuration, as the last 'python -m bench.throughput sample <num_samples>' asked "
             "for. Written by the runner; editing it changes nothing, since the next run "
             "takes the count from its command line and writes it back here. It is the "
             "document's record of the target: every sample is stored individually in the "

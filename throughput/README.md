@@ -3,7 +3,7 @@
 Measures Read/Write service throughput with separate client and server processes.
 Supported implementations are `open62541`, `o6-python`, `asyncua`, `ua-dotnet`, and
 `node-opcua`. The direct asyncua/o6 pairings are excluded. Node and .NET require
-[optional builds](../README.md#setup).
+[optional builds](../README_DEV.md#setup).
 The [server-only SDKs](../common/SDK_SERVERS.md), including Rust's `async-opcua`,
 can be paired with any supported client, for example `open62541:async-opcua`.
 
@@ -49,6 +49,10 @@ Node's sequential mode still uses asynchronous I/O. Encrypted cases use
 Basic256Sha256 SignAndEncrypt and temporary self-signed certificates generated
 with `cryptography`, with explicit peer trust.
 
-Worker memory limits and CPU placement reduce interference. Failed cells are
-recorded and do not establish a throughput result. Short runs are useful for
+Worker memory limits and CPU placement reduce interference. `cpu_allocation`
+chooses the placement: `split` halves the logical CPUs between server and
+clients; `singlecore` gives the server one physical core and `multicore` four
+(`MULTICORE_SERVER_CORES` in [common/workers.py](../common/workers.py)), with
+the clients on the remaining cores. Failed cells are recorded and do not
+establish a throughput result. Short runs are useful for
 checking setup; longer repeated samples are needed for performance comparisons.

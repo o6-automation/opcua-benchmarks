@@ -48,6 +48,20 @@ ResultClass = Literal["complete", "partial", "none"]
 _SUITE_SPECS = {suite.name: suite for suite in suites()}
 
 
+# plotly.js for every report: inlined so a report works offline, or with --cdn
+# loaded from this address to keep the stored page small.
+PLOTLY_CDN = "https://cdn.plot.ly/plotly-3.0.1.min.js"
+
+
+def plotly_tag(cdn: bool) -> str:
+    """The plotly.js ``<script>`` tag of a report page."""
+    if cdn:
+        return f'<script src="{PLOTLY_CDN}" charset="utf-8"></script>'
+    from plotly.offline import get_plotlyjs
+
+    return f"<script>{get_plotlyjs()}</script>"
+
+
 def named_report(build):
     """Select a saved run consistently for every store opened by a report builder."""
 
@@ -78,27 +92,9 @@ def classify_results(database: Path, suite: str) -> ResultClass:
     if not database.exists():
         return "none"
     with closing(BenchDB(database, suite=suite)) as store:
-
-        def present(table):
-            return (
-                store._connection.execute(
-                    f"SELECT 1 FROM {table} WHERE name = ? AND suite = ? LIMIT 1", (store.name, suite)
-                ).fetchone()
-                is not None
-            )
-
         if _SUITE_SPECS[suite].classify is not None:
             return _SUITE_SPECS[suite].classify(store)
-        if suite == "server_capacity":
-            # This suite renders incomplete searches and their limitations.
-            # Report availability must not hide valid SDK bars when another
-            # SDK exhausts its search budget or encounters a worker failure.
-            return "complete" if present("results") or present("failures") else "none"
-        if suite == "subscription":
-            return "complete" if present("results") or present("failures") or store.stored_metadata else "none"
-        if suite == "server_limits":
-            return "complete" if present("results") else "none"
-        return "complete" if present("results") else "partial" if present("failures") else "none"
+        return "complete" if store.has_rows("results") else "partial" if store.has_rows("failures") else "none"
 
 
 def short_circuit(

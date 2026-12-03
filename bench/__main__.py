@@ -73,23 +73,30 @@ def _add_arguments(parser: argparse.ArgumentParser) -> None:
 def _seed_db(db: Path) -> int:
     """Fill missing declared settings without overwriting configured suites."""
     from contextlib import closing
-    import json
+
+    from bench.migrate_subscription import PREVIOUS, RETIRED
     from common.bench_db import BenchDB
+    from common.config_cli import seed_missing_settings
     from common.suites import SUITE_OPTIONS
 
+    # Older databases keep results under retired suite names; a tool moves each.
+    migrations = (
+        (("server_limits_simple",), "python -m bench.server_capacity migrate"),
+        ((PREVIOUS, *RETIRED), "python -m bench.migrate_subscription"),
+    )
     db.parent.mkdir(parents=True, exist_ok=True)
     with closing(BenchDB(db, suite="")) as store:
-        if store._connection.execute(
-            "SELECT 1 FROM config WHERE suite='server_limits_simple' "
-            "UNION ALL SELECT 1 FROM results WHERE suite='server_limits_simple' LIMIT 1"
-        ).fetchone():
-            print(f"Rename legacy runs first: python -m bench.server_capacity migrate {db}", file=sys.stderr)
-            return 1
+        for retired, command in migrations:
+            marks = ", ".join("?" * len(retired))
+            query = (
+                f"SELECT 1 FROM config WHERE suite IN ({marks}) "
+                f"UNION ALL SELECT 1 FROM results WHERE suite IN ({marks}) LIMIT 1"
+            )
+            if store._connection.execute(query, (*retired, *retired)).fetchone():
+                print(f"Migrate older results first: {command} {db}", file=sys.stderr)
+                return 1
         for suite in _SEED_ORDER:
-            uniform, varying = store.get_config(suite)
-            for name, option in SUITE_OPTIONS[suite].items():
-                if name not in uniform and name not in varying:
-                    store.set_config(suite, name, json.dumps(option.default))
+            seed_missing_settings(store, suite, SUITE_OPTIONS[suite])
     return 0
 
 

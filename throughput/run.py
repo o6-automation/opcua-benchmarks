@@ -37,6 +37,7 @@ from pathlib import Path
 from common.bench_db import BenchDB, _freeze
 from common import open62541
 from common.certificates import certificate_material, require_certificate_tool, secure_arguments
+from common.config_cli import write_default_settings
 from common.contract import SERVER_READY
 from common.oom import (
     CLIENT_OOM_SCORE_ADJ,
@@ -49,7 +50,6 @@ from common.oom import (
 from common.progress import Progress
 from common.runner import (
     compact,
-    confirm,
     executable,
     pair_to_tuple as runner_pair_to_tuple,
     parse_first_json_line,
@@ -58,6 +58,7 @@ from common.runner import (
 from common.suites import walk_matrix
 from common.workers import (
     compose_preexec,
+    dedicated_server_cores,
     drain,
     partition_cpus,
     pin_to_cpus,
@@ -81,11 +82,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # C/open62541 implementation has no Python script here; its executables live
 # under the open62541/ subdirectory and are launched directly.
 BENCH_DIR = Path(__file__).parent
-# The Python servers used to live here, one per suite; they were all strict
-# subsets of one program, so they were collapsed into a single shared
-# program under common/servers/. The runner picks the same executable for
-# every suite; the only thing that changes is --array-sizes, --security
-# and --port.
+# Both Python servers are single programs in common/servers/, shared by
+# every suite; only --array-sizes, --security and --port differ.
 SERVERS_DIR = ROOT / "common" / "servers"
 O6_CLIENT = BENCH_DIR / "o6" / "client.py"
 O6_SERVER = SERVERS_DIR / "o6_server.py"
@@ -857,50 +855,8 @@ def _distribution_version(name: str) -> str | None:
 
 
 def cmd_new(args: argparse.Namespace) -> int:
-    """Seed the per-suite config rows in ``args.database`` from OPTIONS.
-
-    Asks before overwriting a ``config`` table whose rows already match
-    every declared option — narrowing the matrix by hand is real work to
-    redo. The result tables are untouched either way; when the database
-    already exists, the prompt names what is recorded in it so seeding
-    over a populated store does not read as losing those measurements.
-
-    Fields with ``default is None`` (``samples``, written by the runner)
-    are not seeded: a default here would only ever be a guess every
-    ``sample`` run overwrites.
-    """
-    database = Path(args.database)
-    db = BenchDB(database, suite=SUITE_NAME)
-
-    existing_rows = {row[0] for row in db._connection.execute("SELECT option FROM config WHERE suite = ?", (SUITE_NAME,))}
-    expected = {name for name, option in OPTIONS.items() if option.default is not None}
-    if expected and existing_rows and existing_rows >= expected:
-        result_rows = db.results
-        samples = sum(len(entry.get("runs") or []) for entry in result_rows.values())
-        held = (
-            f"{database} holds {len(result_rows)} measured configuration(s) covering {samples} sample(s)."
-            if result_rows
-            else f"{database} holds no results yet."
-        )
-        print(
-            f"{database} already has {len(existing_rows)} configured option(s) for suite {SUITE_NAME!r}. {held}",
-            file=sys.stderr,
-        )
-        if not confirm("Overwrite them with the default values?"):
-            print(
-                "Left unchanged. Use 'python -m bench.throughput config <db> <name> <value>' " "to edit individual options.",
-                file=sys.stderr,
-            )
-            return 1
-
-    seeded = 0
-    for name, option in OPTIONS.items():
-        if option.default is None:
-            continue
-        db.set_config(SUITE_NAME, name, json.dumps(option.default))
-        seeded += 1
-    print(f"Wrote {seeded} option(s) to {database}", file=sys.stderr)
-    return 0
+    """Save every declared default setting, asking before overwriting a configured suite."""
+    return write_default_settings(Path(args.database), SUITE_NAME, OPTIONS)
 
 
 def cmd_sample(args: argparse.Namespace) -> int:
@@ -921,9 +877,9 @@ def cmd_sample(args: argparse.Namespace) -> int:
         return 1
 
     pairs = [pair_to_tuple(pair) for pair in varying.get("pair", [])]
-    single_core = uniform.get("cpu_allocation", "split") == "singlecore"
+    server_cores = dedicated_server_cores(uniform.get("cpu_allocation", "split"))
     try:
-        server_cpus, client_cpus = partition_cpus(os.cpu_count() or 1, single_core=single_core)
+        server_cpus, client_cpus = partition_cpus(os.cpu_count() or 1, server_cores=server_cores)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"CPU allocation failed: {error}", file=sys.stderr)
         return 1
@@ -1069,9 +1025,10 @@ def cmd_sample(args: argparse.Namespace) -> int:
     # configuration asks for.
     array_sizes = exposed_arrays(varying.get("payload") or [])
 
-    # Single-core measurements must fail if the requested pinning cannot be applied.
-    server_preexec_factory = pin_to_cpus(server_cpus, strict=single_core)
-    client_preexec_factory = pin_to_cpus(client_cpus, strict=single_core)
+    # Runs with dedicated server cores must fail if the requested pinning cannot be applied.
+    dedicated = server_cores is not None
+    server_preexec_factory = pin_to_cpus(server_cpus, strict=dedicated)
+    client_preexec_factory = pin_to_cpus(client_cpus, strict=dedicated)
     print(f":: CPU affinity: server={sorted(server_cpus)}, clients={sorted(client_cpus)}", file=sys.stderr)
 
     # The matrix walk is a full cartesian product; the per-suite

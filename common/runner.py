@@ -27,27 +27,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-
-def one_of(*allowed: object) -> Callable[[object], bool | str]:
-    """A validator that takes only the listed values, and says which they are."""
-    return lambda value: value in allowed or ("must be one of " + ", ".join(repr(option) for option in allowed))
-
-
-def whole_number(minimum: int) -> Callable[[object], bool | str]:
-    """A validator for a plain integer of at least ``minimum``.
-
-    ``bool`` is excluded explicitly: it is a subclass of ``int``, so ``true``
-    would otherwise pass for 1 and land in a result row as a count.
-    """
-    return (
-        lambda value: (isinstance(value, int) and not isinstance(value, bool) and value >= minimum)
-        or f"must be an integer of at least {minimum}"
-    )
-
-
-def positive_fraction(value: object) -> bool | str:
-    """A validator for a positive real number (used for thresholds, ratios, fractions)."""
-    return (isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value) or "must be a positive number"
+# The option validators live in common.options; suites also import them from here.
+from common.options import one_of, whole_number  # noqa: F401
 
 
 def executable(directory: Path, name: str) -> Path:

@@ -14,7 +14,7 @@
 #
 #    Copyright 2026 (c) o6 Automation GmbH (Author: Daniel Opitz)
 
-"""Server capacity through load exploration and top-decile repeats across all five SDKs."""
+"""Server capacity through load exploration and top-decile repeats across the five built-in SDKs."""
 
 import argparse
 from pathlib import Path
@@ -28,6 +28,8 @@ from common.sample import named_sample
 from server_capacity import run, show
 
 REPORT_NAME = "server_capacity.html"
+# bench.show rebuilds stored reports without this version marker.
+REPORT_MARKER = show.REPORT_MARKER
 cmd_new = run.cmd_new
 cmd_sample = run.cmd_sample
 

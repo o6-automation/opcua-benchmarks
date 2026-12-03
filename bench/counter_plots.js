@@ -18,14 +18,15 @@
 (() => {
   const data = JSON.parse(document.getElementById('counter-data').textContent);
   const byId = id => document.getElementById(id);
-  const colors = {'open62541': '#2563eb', 'o6-python': '#ea580c', asyncua: '#059669',
-    'node-opcua': '#9333ea', 'ua-dotnet': '#db2777', milo: '#d55181', gopcua: '#4a3aa7', s2opc: '#c98500',
-    'async-opcua': '#b45309'};
+  // One colour per SDK, from the SDK list (common/sdks.py), in its order.
+  const colors = data.colors;
   const sdkOrder = Object.keys(colors);
-  const label = c => `${c.implementation} / ${c.measurement}`;
+  // SDK names from the SDK list; an SDK this checkout does not list shows its id.
+  const sdkName = id => data.labels[id] ?? id;
+  const label = c => `${sdkName(c.implementation)} · ${c.measurement}`;
   const sourceLabel = row => row.counter_source === 'read_callback' ? 'SDK read callback' : 'Application updates';
   const publishing = c => c.publishing_ms ?? 1000;
-  const number = n => Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
+  const number = n => Number(n).toLocaleString('en-US', {maximumFractionDigits: 2});
   const signed = n => `${n > 0 ? '+' : ''}${number(n)}`;
   const config = {responsive: true, displaylogo: false, toImageButtonOptions: {format: 'svg'}};
   const cases = [...data.requested, ...data.capacities.map(c => c.case), ...data.observations.map(r => r.case)];
@@ -38,11 +39,14 @@
     if (values.some(value => String(value) === String(previous))) select.value = previous;
   }
 
+  // Colours follow the page theme (common/theme.py).
   function layout(x, y, extra = {}) {
-    return {font: {family: 'system-ui, sans-serif', color: '#243247'},
+    const color = window.benchTheme.color;
+    return {font: {family: 'system-ui, sans-serif', color: color('primary')},
+      paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
       margin: {l: 85, r: 30, t: 25, b: 100}, height: 460,
-      xaxis: {title: {text: x}, gridcolor: '#e2e8f0'},
-      yaxis: {title: {text: y}, gridcolor: '#e2e8f0', zerolinecolor: '#64748b'},
+      xaxis: {title: {text: x}, gridcolor: color('grid')},
+      yaxis: {title: {text: y}, gridcolor: color('grid'), zerolinecolor: color('axis')},
       legend: {orientation: 'h', y: -0.25}, hovermode: 'closest', ...extra};
   }
 
@@ -58,14 +62,19 @@
       && (byId('observer').value === 'all' || c.measurement === byId('observer').value);
   }
 
+  // SDKs this checkout does not list come after the listed ones.
+  const rank = id => (sdkOrder.includes(id) ? sdkOrder.indexOf(id) : sdkOrder.length);
   function ordering(a, b) {
-    return sdkOrder.indexOf(a.implementation) - sdkOrder.indexOf(b.implementation)
+    return rank(a.implementation) - rank(b.implementation)
       || a.measurement.localeCompare(b.measurement) || (a.items ?? 0) - (b.items ?? 0);
   }
 
   function capacityPlot() {
     const rows = data.capacities.filter(c => selected(c.case)).sort((a, b) => ordering(a.case, b.case));
     const finished = rows.filter(c => !Object.hasOwn(c, 'error'));
+    // Servers this run was set up for but has no capacity for yet: an empty row each.
+    const measuredKeys = new Set(rows.map(c => label(c.case)));
+    const unfinished = [...new Set(cases.filter(selected).sort(ordering).map(label))].filter(key => !measuredKeys.has(key));
     const traces = [];
     if (finished.length) {
       traces.push({type: 'bar', orientation: 'h', name: 'Largest passing load',
@@ -86,26 +95,32 @@
         marker: {symbol: 'x', size: 12, color: '#b45309'},
         hovertemplate: '%{y}<br>Setup timed out at %{x:,} items; no progress measurement<extra></extra>'});
     }
+    if (unfinished.length) traces.push({type: 'bar', orientation: 'h', x: unfinished.map(() => 0), y: unfinished,
+      marker: {color: 'rgba(0,0,0,0)'}, hoverinfo: 'skip', showlegend: false});
     const maximum = Math.max(1, ...finished.flatMap(c => [c.passing_items, c.failing_items ?? 0, c.setup_timeout_items ?? 0]));
+    // A search that has measured some loads but not found the capacity yet is
+    // "not finished"; one that has measured nothing is "not measured yet".
+    const started = new Set(data.observations.filter(r => selected(r.case)).map(r => label(r.case)));
+    const annotations = unfinished.map(key => ({xref: 'paper', x: 0, xanchor: 'left', xshift: 6, yref: 'y', y: key,
+      text: started.has(key) ? 'search not finished' : 'not measured yet', showarrow: false,
+      font: {color: window.benchTheme.color('muted'), size: 12}}));
     plot('capacity', traces, layout('Monitored items', '', {
-      height: Math.max(360, finished.length * 55 + 150), margin: {l: 180, r: 40, t: 20, b: 90},
+      annotations,
+      height: Math.max(360, (finished.length + unfinished.length) * 55 + 150), margin: {l: 180, r: 40, t: 20, b: 90},
       xaxis: {title: {text: 'Monitored items'}, range: [0, maximum * 1.18]},
       yaxis: {autorange: 'reversed', automargin: true}}));
     const notes = byId('capacity-notes');
     notes.replaceChildren();
-    const selectedCases = new Map(cases.filter(selected).map(c => [label(c), c]));
-    for (const [key] of selectedCases) {
+    const note = text => {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = text;
+      notes.append(p);
+    };
+    for (const key of new Set(cases.filter(selected).map(label))) {
       const result = rows.find(c => label(c.case) === key);
-      if (result?.status === 'setup_limited') {
-        const p = document.createElement('p');
-        p.textContent = `${key}: ${result.note}`;
-        notes.append(p);
-      }
-      if (!result || Object.hasOwn(result, 'error')) {
-        const p = document.createElement('p');
-        p.textContent = `${key}: incomplete search${result?.error ? ` — ${result.error}` : '; capacity not established yet'}.`;
-        notes.append(p);
-      }
+      if (result?.status === 'setup_limited') note(`${key}: ${result.note}`);
+      if (result?.error) note(`${key}: search stopped — ${result.error}.`);
     }
   }
 
@@ -154,7 +169,7 @@
 
   function render() {
     visible = data.observations.filter(r => selected(r.case)).sort((a, b) => ordering(a.case, b.case));
-    byId('selection-status').textContent = `${visible.length} candidate observations · sampling ${byId('sampling').value || '—'} ms`
+    byId('selection-status').textContent = `${visible.length} measurements · sampling ${byId('sampling').value || '—'} ms`
       + ` · publishing ${byId('publishing').value || '—'} ms`;
     capacityPlot();
     loadPlot();

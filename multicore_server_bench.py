@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU Affero General Public License as published
@@ -13,3 +14,18 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 #
 #    Copyright 2026 (c) o6 Automation GmbH (Author: Daniel Opitz)
+
+"""Multi-core server benchmark: every OPC UA server SDK gets four CPU cores.
+
+    python multicore_server_bench.py              # build, measure, report and plot
+    python multicore_server_bench.py --dry-run    # show what would run
+    python multicore_server_bench.py --continue   # resume the latest run
+    python multicore_server_bench.py --plot       # redraw the plots
+
+What is measured and all options: see server_bench.py.
+"""
+
+from server_bench import main
+
+if __name__ == "__main__":
+    raise SystemExit(main(cpu_allocation="multicore"))

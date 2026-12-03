@@ -247,6 +247,12 @@ BUILDERS = {
 
 def build_one(name: str, *, verbose: bool, force: bool) -> bool:
     sdk = workers.SDKS[name]
+    if sdk.build:
+        # The SDK entry names its own build step (common/sdks.py).
+        return workers.call(sdk.build, verbose=verbose, force=force)
+    if name not in BUILDERS:
+        print(f"{sdk.label}: no build step. Set build= in its entry in common/sdks.py (see docs/adding-an-sdk.md).")
+        return False
     marker = sdk.output / "provenance.json"
     try:
         if platform.system() != "Linux" or platform.machine() != "x86_64":

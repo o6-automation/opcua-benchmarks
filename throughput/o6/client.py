@@ -484,8 +484,8 @@ async def run_async(options: Options) -> None:
     # Admit exactly the pipeline depth this run was asked for. Left at its
     # default the client refuses the call past its limit with
     # BadTooManyOperations, which would measure that refusal rather than the
-    # server; the assignment has to happen before connecting. The fix is now
-    # shared with the open62541 C client (common/contract.{h,py}).
+    # server; the assignment has to happen before connecting. The open62541 C
+    # client applies the same setting (common/contract.{h,py}).
     configure_client(client, options.max_outstanding)
     async with client:
         operation = async_operation(client, options)

@@ -14,11 +14,17 @@ python -m bench.subscription sample 1 bench.db --name subscriptions-1
 python -m bench.subscription show bench.db --name subscriptions-1
 ```
 
-Defaults include all eight SDKs; build the [optional workers](../README.md#setup)
-or narrow the implementation list. Use `config bench.db --help` for all settings.
-Rust's `async-opcua` is opt-in; build it with `python -m bench.build --async-opcua`
-and select `implementation async-opcua`. See its
+The default implementation list has eight servers: open62541, o6-python,
+asyncua, node-opcua, ua-dotnet, milo, gopcua and s2opc. Build the
+[optional workers](../README_DEV.md#setup) or narrow the list first. Use
+`config bench.db --help` for all settings. In this suite, Rust's `async-opcua`
+is opt-in (the server benchmarks always measure it); build it with
+`python -m bench.build --async-opcua` and select `implementation async-opcua`. See its
 [sampler configuration and compatibility patch](../common/SDK_SERVERS.md).
+
+The server runs on one physical core and the client on another. With
+`cpu_allocation multicore` the server gets four cores
+(`MULTICORE_SERVER_CORES` in [common/workers.py](../common/workers.py)).
 
 ## Measurement
 

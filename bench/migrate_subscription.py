@@ -23,21 +23,11 @@ from pathlib import Path
 import sqlite3
 
 from common.backup import verified_backup, verify_snapshot, writer_transaction
+from common.migration import SUITE_TABLES, changed_schedules, has_suite, rename_suite, rows_per_suite
 
 RETIRED = ("subscriptions", "subscription_delivery")
 PREVIOUS = "subscription_counter"
 CURRENT = "subscription"
-TABLES = (
-    "config",
-    "schedule_config",
-    "benchmark_config",
-    "results",
-    "failures",
-    "skipped",
-    "metadata",
-    "profiles",
-    "reports",
-)
 
 
 def migrate_schedule(encoded):
@@ -60,27 +50,18 @@ def migrate(database: Path):
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         with writer_transaction(connection):
-            counts = {
-                table: dict(connection.execute(f"SELECT suite, count(*) FROM {table} GROUP BY suite")) for table in TABLES
-            }
-            if any(PREVIOUS in counts[table] for table in TABLES) and any(CURRENT in counts[table] for table in TABLES):
+            counts = rows_per_suite(connection)
+            if has_suite(counts, PREVIOUS) and has_suite(counts, CURRENT):
                 raise ValueError("Database contains both subscription and subscription_counter; refusing to merge runs")
-            schedules = []
-            for name, encoded in connection.execute("SELECT name, schedule FROM benchmarks WHERE schedule IS NOT NULL"):
-                migrated = migrate_schedule(encoded)
-                if migrated != encoded:
-                    schedules.append((migrated, name))
-            removed = sum(counts[table].get(suite, 0) for table in TABLES for suite in RETIRED)
-            renamed = sum(counts[table].get(PREVIOUS, 0) for table in TABLES)
+            schedules = changed_schedules(connection, migrate_schedule)
+            removed = sum(counts[table].get(suite, 0) for table in SUITE_TABLES for suite in RETIRED)
+            renamed = sum(counts[table].get(PREVIOUS, 0) for table in SUITE_TABLES)
             if not (removed or renamed or schedules):
                 return dict(removed=0, renamed=0, schedules=0, backup=None)
             backup = verified_backup(connection)
-            for table in TABLES:
+            for table in SUITE_TABLES:
                 connection.execute(f"DELETE FROM {table} WHERE suite IN (?, ?)", RETIRED)
-                connection.execute(f"UPDATE {table} SET suite=? WHERE suite=?", (CURRENT, PREVIOUS))
-            connection.executemany("UPDATE benchmarks SET schedule=? WHERE name=?", schedules)
-            # Cached HTML embeds suite names, filenames and navigation links.
-            connection.execute("DELETE FROM reports WHERE suite IN (?, 'index')", (CURRENT,))
+            rename_suite(connection, PREVIOUS, CURRENT, schedules)
             verify_snapshot(connection)
             if connection.execute("PRAGMA foreign_key_check").fetchall():
                 raise sqlite3.IntegrityError("Migration failed foreign_key_check")

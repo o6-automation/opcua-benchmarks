@@ -23,12 +23,13 @@ import statistics
 
 import plotly.graph_objects as go
 
+from common import theme
 from common.bench_db import BenchDB
 from server_capacity.run import SUITE
 from server_capacity.options import DEFAULT_IMPLEMENTATIONS, IMPLEMENTATIONS
 from server_capacity.search import METHOD
 
-REPORT_MARKER = "<!-- server-capacity-report:v8 -->"
+REPORT_MARKER = "<!-- server-capacity-report:v9 -->"
 
 
 def load_summaries(points, *, confirmation_only=False):
@@ -301,9 +302,17 @@ def build_page(database, cdn=False):
         else "Historical search: adaptive plateau checks. Its stored conclusions are preserved below. "
         "Discovery and confirmation phases remain separate; no missing repeats are fabricated."
     )
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Server capacity</title>{REPORT_MARKER}<body>
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8"><title>Server capacity</title>{REPORT_MARKER}
+<style>
+{theme.css()}{theme.LOGO_CSS}
+body {{ font: 15px/1.55 system-ui, sans-serif; color: var(--primary); background: var(--plane); margin: 0 auto;
+  max-width: 1220px; padding: 24px; }}
+table {{ border-collapse: collapse; }}
+th, td {{ text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--grid); }}
+</style><body>
 <h1>Server capacity — {escape(name)}</h1><p>{state}</p>
 {capacity_chart.to_html(full_html=False, include_plotlyjs='cdn' if cdn else True)}
+{theme.logo_html()}
 <p><strong>*Search-space mean:</strong> each successfully tested load configuration has equal weight,
 using discovery measurements only. Some loads may offer insufficient work to saturate the server,
 leaving capacity unused. This average depends on the configurations explored; it is neither maximum
@@ -326,4 +335,4 @@ Named runs are kept separate.</p>
 <table><tr><th>SDK</th><th>Clients</th><th>Outstanding/client</th><th>Phase</th><th>Requests/s</th>
 <th>Error rate</th><th>p50 ms</th><th>p99 ms</th><th>Max client CPU</th><th>Min full-window wait</th><th>Error statuses</th><th>Probe failure</th></tr>{''.join(table)}</table>
 <details><summary>Confirmation evidence</summary><pre>{evidence}</pre></details>
-<h2>Failed measurements</h2><ul>{errors}</ul></body></html>"""
+<h2>Failed measurements</h2><ul>{errors}</ul><script>{theme.SCRIPT}</script></body></html>"""

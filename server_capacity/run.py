@@ -31,6 +31,7 @@ import time
 
 from common import dotnet_workers, node_workers, sdk_workers, open62541
 from common.bench_db import BenchDB
+from common.config_cli import seed_missing_settings
 from common.contract import SERVER_READY
 from common.histogram import BUCKETS, merge, percentile_ms
 from common.progress import Progress
@@ -50,10 +51,7 @@ def cmd_new(database):
     with closing(BenchDB(database, SUITE)) as store:
         if store._connection.execute("SELECT 1 FROM config WHERE suite='server_limits_simple' LIMIT 1").fetchone():
             raise ValueError("Rename legacy runs first: python -m bench.server_capacity migrate <db>")
-        uniform, varying = store.get_config(SUITE)
-        for name, option in OPTIONS.items():
-            if name not in uniform and name not in varying:
-                store.set_config(SUITE, name, json.dumps(option.default))
+        seed_missing_settings(store, SUITE, OPTIONS)
     return 0
 
 

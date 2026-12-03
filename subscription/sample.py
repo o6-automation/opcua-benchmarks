@@ -21,6 +21,7 @@ from contextlib import closing
 import json
 
 from common.bench_db import BenchDB, benchmark_scope
+from common.config_cli import seed_missing_settings
 from common import open62541
 from common.progress import Progress
 from subscription.options import OPTIONS, measurement_window
@@ -49,9 +50,7 @@ def cmd_new(database):
                     if name not in values:
                         values[name] = value
                         store.set_config(SUITE, name, json.dumps(value))
-            for name, option in OPTIONS.items():
-                if name not in values:
-                    store.set_config(SUITE, name, json.dumps(option.default))
+            seed_missing_settings(store, SUITE, OPTIONS)
             for name in ("duration", "duration_ms", "items"):
                 if name in values:
                     store.unset_config(SUITE, name)

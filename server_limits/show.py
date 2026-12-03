@@ -22,73 +22,34 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from plotly.offline import get_plotlyjs
-
+from common import theme
 from common.bench_db import BenchDB
-from common.sdk_workers import COLORS as SDK_COLORS, LABELS as SDK_LABELS, NAMES as SDK_NAMES
+from common.sdks import all_sdks, labels
 
-PLOTLY_CDN = "https://cdn.plot.ly/plotly-3.0.1.min.js"
+# How close to the peak a level must come to count as already at capacity: the
+# runner's value, so the report and the runner never name two different knees.
+from server_limits.run import KNEE_FRACTION
+
+# Marks the layout version; bench.show rebuilds a stored report without it.
+REPORT_MARKER = '<meta name="server-limits-report" content="2">'
+
 FONT_STACK = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 
-# Fixed order, matching server_limits/run.py's IMPLEMENTATIONS — a color means
-# the same implementation on every report this repo generates. Three is also
-# the most an all-pairs chart form (the scatter in card 1, where any two
+# Fixed order, names and colours from the SDK list (common/sdks.py) — a color
+# means the same implementation on every report this repo generates. Three is
+# also the most an all-pairs chart form (the scatter in card 1, where any two
 # points can sit side by side) can carry and still clear the CVD floors, which
 # this suite never exceeds.
-IMPLEMENTATION_ORDER: tuple[str, ...] = ("open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua") + SDK_NAMES
-IMPLEMENTATION_LABELS = {
-    "open62541": "open62541 (C)",
-    "o6-python": "o6\\Python",
-    "asyncua": "asyncua",
-    "ua-dotnet": "OPC Foundation (.NET)",
-    "node-opcua": "node-opcua (Node.js, single thread)",
-    **SDK_LABELS,
-}
+IMPLEMENTATION_ORDER: tuple[str, ...] = tuple(sdk.name for sdk in all_sdks())
+IMPLEMENTATION_LABELS = labels()
 
 # Status never follows a theme (see the data-viz skill): pass/give-up is state,
 # not identity, so it gets its own fixed steps rather than a categorical slot.
-THEMES: dict[str, dict[str, str]] = {
-    "light": {
-        "surface": "#fcfcfb",
-        "plane": "#f9f9f7",
-        "primary": "#0b0b0b",
-        "secondary": "#52514e",
-        "muted": "#898781",
-        "grid": "#e1e0d9",
-        "axis": "#c3c2b7",
-        "border": "rgba(11,11,11,0.10)",
-        "hover": "#ffffff",
-        "open62541": "#2a78d6",
-        "o6-python": "#eb6834",
-        "asyncua": "#1baf7a",
-        "ua-dotnet": "#663399",
-        "node-opcua": "#007f86",
-        "good": "#0ca30c",
-        "critical": "#d03b3b",
-    },
-    "dark": {
-        "surface": "#1a1a19",
-        "plane": "#0d0d0d",
-        "primary": "#ffffff",
-        "secondary": "#c3c2b7",
-        "muted": "#898781",
-        "grid": "#2c2c2a",
-        "axis": "#383835",
-        "border": "rgba(255,255,255,0.10)",
-        "hover": "#242422",
-        "open62541": "#3987e5",
-        "o6-python": "#d95926",
-        "asyncua": "#199e70",
-        "ua-dotnet": "#bb88ee",
-        "node-opcua": "#44bbbb",
-        "good": "#0ca30c",
-        "critical": "#d03b3b",
-    },
-}
+# Colours from common/theme.py, plus each SDK's colour from the SDK list.
+THEMES: dict[str, dict[str, str]] = {"light": dict(theme.LIGHT), "dark": dict(theme.DARK)}
 
-for _name, (_light, _dark) in SDK_COLORS.items():
-    THEMES["light"][_name] = _light
-    THEMES["dark"][_name] = _dark
+for _sdk in all_sdks():
+    THEMES["light"][_sdk.name], THEMES["dark"][_sdk.name] = _sdk.report_colors
 
 REASON_LABELS = {
     "error_rate": "error/timeout rate",
@@ -186,12 +147,6 @@ def build_points(results: list[dict]) -> list[dict]:
             }
         )
     return points
-
-
-# How close to the peak a level must come to count as already at capacity.
-# Kept equal to KNEE_FRACTION in run.py, so the report and the line the runner
-# printed on stderr cannot name two different knees for one measurement.
-KNEE_FRACTION = 0.95
 
 
 def _knee(held: list[dict]) -> dict:
@@ -382,7 +337,7 @@ def timing_note(uniform: dict) -> str:
         return (
             "This database does not record the run settings it was measured under, so the "
             "thresholds above cannot be filled in. A database written by "
-            "'server_limits/run.py sample' carries them in its 'config' table."
+            "'python -m bench.server_limits sample' carries them in its 'config' table."
         )
     return (
         f"Each load level was measured for {number(uniform.get('step_seconds'), ' s')} after a "
@@ -424,10 +379,10 @@ def build_page(metadata: dict, payload: dict, uniform: dict, plotly_tag: str) ->
     return f"""<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
+<meta charset="utf-8">{REPORT_MARKER}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>server_limits — how hard can you push it?</title>
-<style>{CSS}</style>
+<style>{theme.css()}{CSS}{theme.LOGO_CSS}</style>
 </head>
 <body>
 <div class="viz-root">
@@ -454,6 +409,7 @@ def build_page(metadata: dict, payload: dict, uniform: dict, plotly_tag: str) ->
     on time.</span>
   </header>
   <div class="plot short" id="plot-headline"></div>
+  {theme.logo_html()}
   <p class="caption" id="cap-headline"></p>
 </section>
 
@@ -513,8 +469,7 @@ def build_page(metadata: dict, payload: dict, uniform: dict, plotly_tag: str) ->
 
 <footer class="page">
   <p>{footer}</p>
-  <p>Generated from <code>server_limits/run.py sample</code> by <code>server_limits/show.py</code>.
-  Every card has a table view.</p>
+  <p>Every card has a table view.</p>
 </footer>
 
 </div>
@@ -533,32 +488,6 @@ def escape(text: str) -> str:
 
 CSS = """
 *, *::before, *::after { box-sizing: border-box; }
-.viz-root {
-  color-scheme: light;
-  --surface: #fcfcfb; --plane: #f9f9f7; --primary: #0b0b0b; --secondary: #52514e;
-  --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
-  --open62541: #2a78d6; --o6-python: #eb6834; --asyncua: #1baf7a; --ua-dotnet: #663399; --node-opcua: #007f86;
-  --milo: #e87ba4; --s2opc: #eda100; --gopcua: #4a3aa7; --node-opcua-fronts: #008300; --async-opcua: #b45309;
-  --good: #0ca30c; --critical: #d03b3b;
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .viz-root {
-    color-scheme: dark;
-    --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-    --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-    --open62541: #3987e5; --o6-python: #d95926; --asyncua: #199e70; --ua-dotnet: #bb88ee; --node-opcua: #44bbbb;
-    --milo: #d55181; --s2opc: #c98500; --gopcua: #9085e9; --node-opcua-fronts: #5fb85f; --async-opcua: #fbbf24;
-    --good: #0ca30c; --critical: #d03b3b;
-  }
-}
-:root[data-theme="dark"] .viz-root {
-  color-scheme: dark;
-  --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-  --open62541: #3987e5; --o6-python: #d95926; --asyncua: #199e70; --ua-dotnet: #bb88ee; --node-opcua: #44bbbb;
-  --milo: #d55181; --s2opc: #c98500; --gopcua: #9085e9; --node-opcua-fronts: #5fb85f; --async-opcua: #fbbf24;
-  --good: #0ca30c; --critical: #d03b3b;
-}
 html, body { margin: 0; padding: 0; }
 body { background: var(--plane); }
 .viz-root {

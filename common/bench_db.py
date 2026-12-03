@@ -34,6 +34,8 @@ from common.backup import verified_backup, writer_transaction
 from common.bench_schema import SCHEMA
 from common.suites import SUITE_OPTIONS
 
+# Tables that hold rows per named run and suite.
+_RUN_TABLES = frozenset({"results", "failures", "skipped", "metadata", "profiles", "reports"})
 # Metadata fields that say when the row was written rather than what it was
 # written on, so :meth:`BenchDB.metadata_differences` ignores them.
 _VOLATILE_METADATA = frozenset({"timestamp_utc", "partial", "ua_dotnet_diagnostics", "node_opcua_diagnostics"})
@@ -158,6 +160,31 @@ class BenchDB:
 
     def benchmark_names(self) -> list[str]:
         return [row[0] for row in self._connection.execute("SELECT name FROM benchmarks ORDER BY rowid")]
+
+    def count_rows(self, table: str) -> int:
+        """How many rows this run and suite have in a per-run table, without reading their payloads."""
+        if table not in _RUN_TABLES:
+            raise ValueError(f"{table!r} is not a per-run table")
+        query = f"SELECT COUNT(*) FROM {table} WHERE name = ? AND suite = ?"
+        return self._connection.execute(query, (self.name, self.suite)).fetchone()[0]
+
+    def has_rows(self, table: str) -> bool:
+        """Whether this run and suite have any row in a per-run table."""
+        if table not in _RUN_TABLES:
+            raise ValueError(f"{table!r} is not a per-run table")
+        query = f"SELECT 1 FROM {table} WHERE name = ? AND suite = ? LIMIT 1"
+        return self._connection.execute(query, (self.name, self.suite)).fetchone() is not None
+
+    def report_start(self, length: int = 4096) -> bytes | None:
+        """The first ``length`` bytes of the stored report, or None; enough to read a version marker."""
+        row = self._connection.execute(
+            "SELECT substr(content, 1, ?) FROM reports WHERE name = ? AND suite = ?", (length, self.name, self.suite)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    def stored_options(self) -> set[str]:
+        """The names of this suite's saved settings."""
+        return {row[0] for row in self._connection.execute("SELECT option FROM config WHERE suite = ?", (self.suite,))}
 
     def create_benchmark(self, name: str, schedule: dict | None = None) -> None:
         """Reserve a unique name and snapshot the currently configured options."""

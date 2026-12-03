@@ -99,11 +99,7 @@ def summarize_suite(db_path: Optional[Path | str], suite_name: str) -> SuiteResu
     try:
         # Startup only needs counts; measurement payloads can span gigabytes.
         result_count, failure_count, skipped_count = (
-            store._connection.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE name = ? AND suite = ?",
-                (store.name, suite_name),
-            ).fetchone()[0]
-            for table in ("results", "failures", "skipped")
+            store.count_rows(table) for table in ("results", "failures", "skipped")
         )
         metadata = dict(store.stored_metadata)
         declared = SUITE_OPTIONS.get(suite_name) or {}

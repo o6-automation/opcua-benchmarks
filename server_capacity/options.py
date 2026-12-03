@@ -17,17 +17,18 @@
 """Runtime and evidence limits for an adaptive server-capacity estimate."""
 
 from common.options import ConfigOption, one_of, uniform, varying, whole_number
+from common.sdk_workers import names as server_programs
 
 DEFAULT_IMPLEMENTATIONS = ("open62541", "o6-python", "asyncua", "ua-dotnet", "node-opcua")
-# The optional server-only SDKs (common/sdk_workers.py) are opt-in.
-IMPLEMENTATIONS = DEFAULT_IMPLEMENTATIONS + ("milo", "s2opc", "gopcua", "node-opcua-fronts", "async-opcua")
+# The server programs from the SDK list (common/sdks.py) are opt-in.
+IMPLEMENTATIONS = DEFAULT_IMPLEMENTATIONS + server_programs("server_capacity")
 
 OPTIONS = {
     "implementation": ConfigOption(
         "varying",
         list(DEFAULT_IMPLEMENTATIONS),
         varying(one_of(*IMPLEMENTATIONS)),
-        "Servers to search using the same native scalar Read client. milo, s2opc, gopcua, node-opcua-fronts and async-opcua are opt-in.",
+        "Servers to search using the same native scalar Read client. The server-only SDKs from common/sdks.py are opt-in.",
     ),
     "probe_ms": ConfigOption("uniform", 1000, uniform(whole_number(250)), "Short discovery window in milliseconds."),
     "confirm_ms": ConfigOption(
@@ -47,8 +48,5 @@ OPTIONS = {
         90,
         uniform(whole_number(5)),
         "Wall-clock budget per server, including startup; teardown may add up to 10 seconds.",
-    ),
-    "plateau_percent": ConfigOption(
-        "uniform", 5, uniform(one_of(3, 5, 10)), "Legacy plateau tolerance; unused by the ranked candidate search."
     ),
 }

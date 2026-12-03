@@ -110,11 +110,6 @@ def _suite_name_at(field_index: int) -> str:
     return SUITE_ORDER[suite_index]
 
 
-def _sub_field_at(field_index: int) -> str:
-    suite_index, sub_index = _field_offset(field_index)
-    return SUITE_SUB_FIELDS[SUITE_ORDER[suite_index]][sub_index]
-
-
 @dataclass(frozen=True)
 class TuiState:
     view: View = "schedule"
@@ -274,39 +269,9 @@ def schedule_after_keystrokes(
     return current, state
 
 
-def _is_sub_field_focusable(entry: Entry, field_index: int) -> bool:
-    """Every field is focusable — each suite has only its enabled toggle now."""
-    return True
-
-
-def _next_focusable_field(schedule: Schedule, field_index: int, direction: int) -> int:
-    entry = schedule.entries[0]
-    current = field_index
-    while True:
-        next_index = current + direction
-        if next_index < 0:
-            return 0
-        if next_index >= FIELD_COUNT_PER_ENTRY:
-            return FIELD_COUNT_PER_ENTRY - 1
-        if _is_sub_field_focusable(entry, next_index):
-            return next_index
-        current = next_index
-
-
-def _first_focusable_field(schedule: Schedule) -> int:
-    entry = schedule.entries[0]
-    for field_index in range(FIELD_COUNT_PER_ENTRY):
-        if _is_sub_field_focusable(entry, field_index):
-            return field_index
-    return 0
-
-
-def _last_focusable_field(schedule: Schedule) -> int:
-    entry = schedule.entries[0]
-    for field_index in range(FIELD_COUNT_PER_ENTRY - 1, -1, -1):
-        if _is_sub_field_focusable(entry, field_index):
-            return field_index
-    return FIELD_COUNT_PER_ENTRY - 1
+def _moved_field(field_index: int, direction: int) -> int:
+    """The field one step up or down, staying on the first or last field at the ends."""
+    return min(max(field_index + direction, 0), FIELD_COUNT_PER_ENTRY - 1)
 
 
 def _handle_normal(
@@ -322,15 +287,15 @@ def _handle_normal(
     if key == "r":
         return schedule, replace(state, confirm_run_open=True, run_name_cursor=None, run_name_error="")
     if key == "j" or key == "down":
-        focused = _next_focusable_field(schedule, state.focused_field, 1)
+        focused = _moved_field(state.focused_field, 1)
         return schedule, replace(state, focused_field=focused)
     if key == "k" or key == "up":
-        focused = _next_focusable_field(schedule, state.focused_field, -1)
+        focused = _moved_field(state.focused_field, -1)
         return schedule, replace(state, focused_field=focused)
     if key == "g":
-        return schedule, replace(state, focused_field=_first_focusable_field(schedule))
+        return schedule, replace(state, focused_field=0)
     if key == "G":
-        return schedule, replace(state, focused_field=_last_focusable_field(schedule))
+        return schedule, replace(state, focused_field=FIELD_COUNT_PER_ENTRY - 1)
     entry = schedule.entries[state.focused_entry]
     kind = field_kind(state.focused_field)
     if kind == "toggle":

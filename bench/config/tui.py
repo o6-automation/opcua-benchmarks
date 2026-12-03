@@ -39,7 +39,7 @@ os.environ.setdefault("ESCDELAY", "25")
 from common.bench_db import BenchDB
 from common.suites import SUITE_OPTIONS
 
-from bench.config import SUITE_ORDER, Schedule, SuiteConfig, db_ready
+from bench.config import SUITE_ORDER, Schedule, db_ready
 from bench.config.text_editor import visible_text
 from bench.config.options import load_options_snapshot
 from bench.config.options_reducer import options_after_keystrokes
@@ -49,7 +49,6 @@ from bench.config.tui_reducer import (
     DB_PATH_FIELD,
     FIELD_COUNT_PER_ENTRY,
     PARENT_ENTRY,
-    START_DELAY_FIELD,
     ScheduleCancelled,
     TuiState,
     _suite_name_at as _reducer_suite_name_at,
@@ -592,7 +591,6 @@ def _wrap_inside(line: RenderedLine, inner_w: int) -> RenderedLine:
     content_w = max(0, inner_w - 2 * FRAME_H_PAD)
     text = "│" + " " * FRAME_H_PAD + line.text.ljust(content_w)[:content_w] + " " * FRAME_H_PAD + "│"
     pad_segments = ((" " * FRAME_H_PAD, 0),)
-    text_content = line.text.ljust(content_w)[:content_w]
     text_content_len = sum(len(s[0]) for s in _trunc_segments(line.segments, content_w))
     trailing_pad_w = content_w - text_content_len
     trailing_pad = (" " * trailing_pad_w, 0) if trailing_pad_w > 0 else ("", 0)

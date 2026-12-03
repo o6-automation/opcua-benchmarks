@@ -30,6 +30,7 @@ import time
 
 from subscription.options import OPTIONS, MAX_ITEMS, bounded, measurement_window
 from common.extensions import project_root
+from common.workers import dedicated_server_cores, reserve_server_cores
 from subscription.confidence import estimate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -171,21 +172,21 @@ def commands(case, port):
     return server + args, [str(BUILD / "client")] + args + [str(case["publishing_ms"])], env
 
 
-def affinity():
-    """Select two different physical cores, retaining explicit inherited evidence if unavailable."""
-    allowed = sorted(os.sched_getaffinity(0))
-    cores = {}
-    for cpu in allowed:
-        path = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
-        try:
-            key = ((path / "physical_package_id").read_text(), (path / "core_id").read_text())
-        except OSError:
-            return allowed, allowed
-        cores.setdefault(key, cpu)
-    if len(cores) < 2:
+def affinity(server_cores=1):
+    """Choose the server's and the client's CPUs: ``server_cores`` physical cores and one more.
+
+    The single native client needs no more than one core. Where the core layout
+    is unknown or too small, a single-core run shares all CPUs and records that;
+    a multi-core run fails instead, because sharing would defeat its purpose.
+    """
+    try:
+        server, clients = reserve_server_cores(server_cores)
+    except (OSError, RuntimeError):
+        if server_cores > 1:
+            raise
+        allowed = sorted(os.sched_getaffinity(0))
         return allowed, allowed
-    first, second = list(cores.values())[:2]
-    return [first], [second]
+    return sorted(server), [min(clients)]
 
 
 def fingerprint():
@@ -391,7 +392,7 @@ async def measure(case, report=None):
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
     server_command, client_command, env = commands(case, port)
-    server_cpu, client_cpu = affinity()
+    server_cpu, client_cpu = affinity(dedicated_server_cores(case.get("cpu_allocation", "singlecore")))
     timeout_scale = max(1, math.ceil(case["items"] / 65536))
     async with AsyncExitStack() as stack:
         pki = stack.enter_context(tempfile.TemporaryDirectory(prefix="counter-pki-"))

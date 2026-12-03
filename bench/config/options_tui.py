@@ -139,9 +139,8 @@ def _head_fitting(value: list, max_items: int, max_chars: int) -> str:
 def _full_default_text(option) -> str:
     """Render an option's declared default in full, for the info panel.
 
-    Unlike the row (which used to show a truncated default in trailing
-    parens), the panel has nothing else competing for its width, so
-    this never truncates — a long ``varying`` default just wraps
+    The panel has nothing else competing for its width, so this never
+    truncates — a long ``varying`` default just wraps
     across the panel's lines via :func:`textwrap.wrap`.
     """
     if option.default is None:
@@ -162,12 +161,9 @@ def _option_row_text(
 ) -> RenderedLine:
     """Render one declared-option row: name, kind, and the full current value.
 
-    The declared default used to sit in trailing parens on the row,
-    competing with the current value for the same fixed-width column
-    — a long ``varying`` list would get cut short to make room for a
-    default that is only useful when the row is focused anyway. The
-    default now lives in the info panel (:func:`right_panel_lines`)
-    instead, so the current value gets the row's full remaining width.
+    The declared default appears only in the info panel
+    (:func:`right_panel_lines`), so the current value gets the row's full
+    remaining width.
     ``editor_buffer`` — not ``None`` only on the focused row while its
     inline editor is open — replaces the stored value with the raw
     text typed so far, so the row updates live as the user types
@@ -300,11 +296,8 @@ def right_panel_lines(state: TuiState, width: int) -> list[str]:
     Pure and independent of curses: a run-parameter row gets a short
     fixed description (there is no per-field help prose the way
     declared options have one); a declared-option row gets its name,
-    kind, full help text, and its declared default in full (the row
-    itself no longer shows a — possibly truncated — default, since
-    that competed with the current value for the same fixed-width
-    column; here it has the whole panel to itself), all word-wrapped
-    to ``width``.
+    kind, full help text, and its declared default in full, all
+    word-wrapped to ``width``.
     """
     options = state.options_state
     if options is None or width <= 0:

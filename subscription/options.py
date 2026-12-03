@@ -17,14 +17,17 @@
 """The complete user-facing configuration of the counter workload."""
 
 from common.options import ConfigOption, one_of, uniform, varying
+from common.sdk_workers import names as server_programs
 
 from subscription import strategy
 
 MAX_ITEMS = 1_048_576
 
+# Measured by default.
 SERVERS = ("open62541", "o6-python", "asyncua", "node-opcua", "ua-dotnet", "milo", "gopcua", "s2opc")
-# node-opcua through FrontThreadEngine (common/node-fronts): opt-in, application-update counters.
-FRONTS = ("node-opcua-fronts",)
+# Every server the suite accepts: the defaults plus the other server programs from
+# the SDK list (common/sdks.py), such as node-opcua-fronts and async-opcua.
+ALLOWED = SERVERS + tuple(name for name in server_programs("subscription") if name not in SERVERS)
 
 
 def bounded(minimum, maximum):
@@ -48,9 +51,9 @@ OPTIONS = {
     "implementation": ConfigOption(
         "varying",
         list(SERVERS),
-        varying(one_of(*SERVERS, *FRONTS, "async-opcua")),
+        varying(one_of(*ALLOWED)),
         "Server SDKs; every case uses the same native setup/client worker. "
-        "node-opcua-fronts and async-opcua are opt-in.",
+        "Servers beyond the defaults are opt-in.",
     ),
     **strategy.OPTIONS,
     "items_start": ConfigOption(
@@ -75,6 +78,13 @@ OPTIONS = {
         varying(bounded(1, 60000)),
         "Requested publishing intervals in milliseconds; each gets an independent capacity search.",
     ),
+    "cpu_allocation": ConfigOption(
+        "uniform",
+        "singlecore",
+        uniform(one_of("singlecore", "multicore")),
+        "'singlecore' pins the server to one physical core and 'multicore' to four "
+        "(MULTICORE_SERVER_CORES in common/workers.py). The client always gets one other core.",
+    ),
 }
 
 
@@ -89,7 +99,8 @@ def measurement_window(sampling_ms, publishing_ms, min_publishes=5):
 
 def cases(uniform_values, varying_values):
     """Cross SDKs, sampling intervals, publishing intervals and observers."""
-    settings = {**strategy.DEFAULTS, **uniform_values, **varying_values}
+    # Configurations saved before cpu_allocation existed always ran on one server core.
+    settings = {**strategy.DEFAULTS, "cpu_allocation": "singlecore", **uniform_values, **varying_values}
     if set(settings) != set(OPTIONS):
         raise ValueError("Configuration predates the current counter suite; start a new run after running 'new'")
     import json
@@ -107,14 +118,17 @@ def cases(uniform_values, varying_values):
             for publishing in settings["publishing_ms"]:
                 _, duration = measurement_window(interval, publishing, settings["min_publishes"])
                 for side in settings["measurement"]:
-                    result.append(
-                        dict(
-                            implementation=sdk,
-                            sampling_ms=interval,
-                            duration_ms=duration,
-                            publishing_ms=publishing,
-                            measurement=side,
-                            min_publishes=settings["min_publishes"],
-                        )
+                    case = dict(
+                        implementation=sdk,
+                        sampling_ms=interval,
+                        duration_ms=duration,
+                        publishing_ms=publishing,
+                        measurement=side,
+                        min_publishes=settings["min_publishes"],
                     )
+                    # Only multi-core cases name their allocation, so single-core
+                    # results keep the keys they were saved under.
+                    if settings["cpu_allocation"] != "singlecore":
+                        case["cpu_allocation"] = settings["cpu_allocation"]
+                    result.append(case)
     return result

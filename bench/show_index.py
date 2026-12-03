@@ -19,24 +19,25 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Iterable
 
+from bench.summary import SUMMARY_CSS
+from common import theme
 from common.report import ResultClass
 from common.extensions import suites
 
 # Use the same registration order as configuration, seeding, and scheduling.
 SHOW_SUITES: tuple[str, ...] = tuple(suite.name for suite in suites())
+SUITE_TITLES: dict[str, str] = {suite.name: suite.display_title for suite in suites()}
+SUITE_DESCRIPTIONS: dict[str, str] = {suite.name: suite.description for suite in suites()}
 
-# What the per-tab button says when its suite is incomplete. ``complete``
-# is the silent default; ``partial`` reads "incomplete" because the page
-# still rendered but the data is short of a clean run; ``none`` reads
-# "missing" because the per-suite document does not exist (or holds
-# nothing to render).
+# What the per-tab button says next to the suite's title. Suites without
+# results share the "Not measured" tab instead of getting a tab of their own.
 _BADGE_LABELS: dict[ResultClass, str] = {
     "complete": "",
     "partial": "incomplete",
-    "none": "missing",
+    "none": "",
 }
 
 
@@ -49,18 +50,9 @@ class SuiteTab:
     job. So every field the renderer needs is on this dataclass,
     pre-classified and pre-resolved.
 
-    ``report_filename`` is the filename the CLI stores the per-suite
-    report under (in the database, or already stored there from a
-    previous run and being reused) — the name it will be materialized
-    under next to ``index.html`` when the page is served. It is the
-    ``src`` of this tab's ``<iframe>`` when the suite's state is
-    ``complete``. For ``partial`` and ``none`` the iframe is omitted and
-    an empty-state card is shown instead.
-
-    ``reason`` / ``recovery_cli`` / ``document_count`` describe the
-    empty-state card the renderer emits for any tab whose state is
-    ``partial`` or ``none``.
-
+    ``report_filename`` is the file name of the stored suite report, served
+    next to ``index.html``; the tab embeds it. ``reason`` says why a tab has
+    no report, and ``recovery_cli`` is the command that measures the suite.
     """
 
     suite: str
@@ -68,11 +60,32 @@ class SuiteTab:
     report_filename: str | None = None
     reason: str = ""
     recovery_cli: str = ""
-    document_count: str | None = field(default=None)
 
 
 def _escape(text: str) -> str:
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def _title(suite: str) -> str:
+    return SUITE_TITLES.get(suite, suite)
+
+
+def _button(panel: str, label_html: str, css_class: str = "tab-btn") -> str:
+    """The ``<button>`` that opens the panel ``tab-<panel>``."""
+    return (
+        f'<button type="button" id="tab-btn-{_escape(panel)}" class="{css_class}" '
+        f'data-suite="{_escape(panel)}" '
+        f'role="tab" aria-controls="tab-{_escape(panel)}">{label_html}</button>'
+    )
+
+
+def _panel_start(panel: str, *, visible: bool) -> str:
+    """The opening ``<section>`` tag of the panel ``tab-<panel>``, hidden unless ``visible``."""
+    hidden = "" if visible else " hidden"
+    return (
+        f'<section id="tab-{_escape(panel)}" class="tab-panel" role="tabpanel" '
+        f'aria-labelledby="tab-btn-{_escape(panel)}"{hidden}>'
+    )
 
 
 def _badge_text(state: ResultClass) -> str:
@@ -83,68 +96,90 @@ def _badge_text(state: ResultClass) -> str:
 
 def _tab_button(suite: str, state: ResultClass) -> str:
     """The ``<button>`` for one tab, with its badge in the right place."""
-    badge = _badge_text(state)
-    return (
-        f'<button type="button" id="tab-btn-{_escape(suite)}" class="tab-btn" '
-        f'data-suite="{_escape(suite)}" '
-        f'role="tab" aria-controls="tab-{_escape(suite)}">'
-        f"{_escape(suite)} {badge}</button>"
-    )
+    return _button(suite, f"{_escape(_title(suite))} {_badge_text(state)}")
 
 
 def _empty_card(tab: SuiteTab) -> str:
-    """The card shown inside a ``partial``/``none`` tab instead of the iframe."""
-    reason = _escape(tab.reason) if tab.reason else ""
-    cli = _escape(tab.recovery_cli) if tab.recovery_cli else ""
-    count_line = f'<p class="empty-count">{_escape(tab.document_count)}</p>' if tab.document_count else ""
+    """The card shown for a suite tab without a report: why, and how to measure it."""
+    reason = tab.reason if tab.state == "partial" and tab.reason else "Not measured in this run."
+    cli = f' Measure it with <code>{_escape(tab.recovery_cli)}</code>.' if tab.recovery_cli else ""
     return (
         f'<div class="empty-card">\n'
-        f'  <h2 class="empty-title">{_escape(tab.suite)}</h2>\n'
-        f'  <p class="empty-reason">{reason}</p>\n'
-        f"  {count_line}\n"
-        f'  <p class="empty-cli">Run <code>{cli}</code> to recover.</p>\n'
+        f'  <h2 class="empty-title">{_escape(_title(tab.suite))}</h2>\n'
+        f'  <p class="empty-reason">{_escape(reason)}{cli}</p>\n'
         f"</div>"
     )
 
 
 def _tab_panel(tab: SuiteTab, *, visible: bool) -> str:
-    """One ``<section>`` holding the per-tab content.
+    """One ``<section>`` holding a suite's description and its report.
 
-    ``complete`` tabs inline a same-origin ``<iframe src="<report>.html">``
-    that loads the per-suite page on demand; ``partial`` and ``none`` tabs
-    inline an empty-state card. The ``hidden`` attribute follows the rule
-    "first complete tab visible, every other tab hidden on load", so the
-    small inline script only has to remove it on click.
+    The report is a same-origin ``<iframe src="<report>.html">`` loaded on
+    demand. An incomplete suite keeps its report, with a notice above it
+    saying how to continue the run. A suite without a report gets the
+    empty-state card. Only the first tab is visible on load; the small
+    inline script switches between them.
     """
-    hidden = "" if visible else " hidden"
-    if tab.state != "complete" or not tab.report_filename:
-        body = _empty_card(tab)
+    parts = []
+    if not tab.report_filename or tab.state == "none":
+        parts.append(_empty_card(tab))
     else:
-        # ``loading="lazy"`` so the off-screen iframes do not start
-        # downloading their Plotly bundles until the user actually opens
-        # the tab. Same-origin, so the browser does not block it under
-        # ``file://`` once the user accepts the prompt some browsers
-        # show when loading iframes from ``file://``.
-        body = (
-            f'<iframe class="tab-iframe" '
-            f'title="{_escape(tab.suite)} report" '
+        if tab.state == "partial":
+            continue_cli = f" Continue the run with <code>{_escape(tab.recovery_cli)}</code>." if tab.recovery_cli else ""
+            parts.append(
+                f'<p class="notice">Some measurements of this suite failed or are still missing; '
+                f"the report shows what was measured.{continue_cli}</p>"
+            )
+        # ``loading="lazy"``: off-screen reports do not load their plotting
+        # library until their tab is opened.
+        parts.append(
+            f'<iframe class="tab-iframe" scrolling="no" '
+            f'title="{_escape(_title(tab.suite))} report" '
             f'src="{_escape(tab.report_filename)}" '
             f'loading="lazy"></iframe>'
         )
+    return _panel_start(tab.suite, visible=visible) + "\n".join(parts) + "</section>"
+
+
+_NOT_MEASURED = "not-measured"
+_SUMMARY = "summary"
+
+
+def _summary_button() -> str:
+    return _button(_SUMMARY, "Summary")
+
+
+def _summary_panel(summary_html: str, *, visible: bool) -> str:
+    return f"{_panel_start(_SUMMARY, visible=visible)}\n{summary_html}\n</section>"
+
+
+def _not_measured_button(count: int) -> str:
+    """One quiet tab, at the end of the strip, for every suite without results."""
+    return _button(_NOT_MEASURED, f"Not measured ({count})", "tab-btn not-measured")
+
+
+def _not_measured_panel(tabs: list[SuiteTab], *, visible: bool) -> str:
+    """The suites this run did not measure: what each one measures and how to run it."""
+    items = []
+    for tab in tabs:
+        description = SUITE_DESCRIPTIONS.get(tab.suite, "")
+        command = f"<br><code>{_escape(tab.recovery_cli)}</code>" if tab.recovery_cli else ""
+        items.append(
+            f"<li><strong>{_escape(_title(tab.suite))}</strong>"
+            + (f' <span class="what">— {_escape(description)}</span>' if description else "")
+            + f"{command}</li>"
+        )
     return (
-        f'<section id="tab-{_escape(tab.suite)}" class="tab-panel" role="tabpanel" '
-        f'aria-labelledby="tab-btn-{_escape(tab.suite)}"{hidden}>'
-        f"{body}"
-        f"</section>"
+        _panel_start(_NOT_MEASURED, visible=visible)
+        + '\n<p class="tab-description">Suites without results in this run, and the command that measures each.</p>\n'
+        + '<ul class="not-measured-list">\n'
+        + "\n".join(items)
+        + "\n</ul>\n</section>"
     )
 
 
-# All CSS for the index lives in one block. The palette reuses the
-# variables the per-suite pages already define (``--surface``, ``--plane``,
-# ``--primary``, ``--secondary``, ``--muted``, ``--border``) so a reader
-# moving between a per-suite page and the index sees the same surface.
+# The page's own layout; its colours come from common/theme.py.
 INDEX_CSS = """
-:root { color-scheme: light dark; }
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -153,37 +188,24 @@ body {
   color: var(--primary);
   -webkit-font-smoothing: antialiased;
 }
-.index-page {
-  color-scheme: light;
-  --surface: #fcfcfb; --plane: #f9f9f7; --primary: #0b0b0b; --secondary: #52514e;
-  --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10);
-  --accent: #2a78d6; --ghost: rgba(11,11,11,0.05);
-  --warn: #b35900; --warn-dark: #e0b070;
-  background: var(--plane); color: var(--primary);
-}
-@media (prefers-color-scheme: dark) {
-  :root:where(:not([data-theme="light"])) .index-page {
-    color-scheme: dark;
-    --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-    --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-    --accent: #3987e5; --ghost: rgba(255,255,255,0.07);
-    --warn: #e0b070; --warn-dark: #e0b070;
-  }
-}
-:root[data-theme="dark"] .index-page {
-  color-scheme: dark;
-  --surface: #1a1a19; --plane: #0d0d0d; --primary: #ffffff; --secondary: #c3c2b7;
-  --muted: #898781; --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10);
-  --accent: #3987e5; --ghost: rgba(255,255,255,0.07);
-  --warn: #e0b070; --warn-dark: #e0b070;
-}
 .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 72px; }
-header.page { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 22px; }
-header.page h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.01em; }
-header.page p { margin: 0; color: var(--secondary); font-size: 13px; line-height: 1.55; max-width: 72ch; }
+header.page { display: flex; gap: 6px 16px; align-items: baseline; flex-wrap: wrap; margin-bottom: 14px; }
+header.page h1 { font-size: 20px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+header.page p { margin: 0; color: var(--secondary); font-size: 13px; line-height: 1.5; }
+
+.tab-description { margin: 0 0 10px; color: var(--secondary); font-size: 13px; }
+.notice {
+  margin: 0 0 10px; padding: 9px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5;
+  background: var(--ghost); color: var(--primary); border: 1px solid var(--warn);
+}
+.notice code, footer.page code, .not-measured-list code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  padding: 1px 5px; background: var(--ghost); border-radius: 4px;
+}
 
 /* ---- tab strip --------------------------------------------------------- */
 .tab-strip {
+  position: sticky; top: 0; z-index: 10;
   display: flex; flex-wrap: wrap; gap: 6px;
   margin: 0 0 12px; padding: 6px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
@@ -195,6 +217,11 @@ header.page p { margin: 0; color: var(--secondary); font-size: 13px; line-height
   font: inherit; font-weight: 500;
 }
 .tab-btn:hover { background: var(--ghost); }
+.tab-btn.not-measured { margin-left: auto; color: var(--muted); font-weight: 400; }
+.not-measured-list { list-style: none; margin: 0; padding: 0; max-width: 820px; }
+.not-measured-list li { padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px; line-height: 1.55; }
+.not-measured-list li:last-child { border-bottom: none; }
+.not-measured-list .what { color: var(--secondary); }
 .tab-btn[aria-pressed="true"] {
   background: var(--accent); color: #fff; border-color: transparent;
 }
@@ -204,18 +231,13 @@ header.page p { margin: 0; color: var(--secondary); font-size: 13px; line-height
   font-size: 11px; font-weight: 500; line-height: 1.5;
   border-radius: 999px; vertical-align: 1px;
 }
-.badge-partial { background: rgba(179, 89, 0, 0.12); color: var(--warn); }
-.badge-none { background: rgba(208, 59, 59, 0.12); color: #b03030; }
-:root[data-theme="dark"] .badge-none { color: #ff8585; }
+.badge-partial { background: var(--ghost); color: var(--warn); }
 
 /* ---- tab panels -------------------------------------------------------- */
 .tab-panel { display: block; }
 .tab-panel[hidden] { display: none; }
-.tab-iframe {
-  display: block; width: 100%; height: calc(100vh - 220px); min-height: 600px;
-  border: 1px solid var(--border); border-radius: 10px;
-  background: var(--surface);
-}
+/* The report grows to its full height (see INDEX_JS), so only the page scrolls. */
+.tab-iframe { display: block; width: 100%; height: 600px; border: 0; background: transparent; }
 
 /* ---- empty-state card -------------------------------------------------- */
 .empty-card {
@@ -227,22 +249,6 @@ header.page p { margin: 0; color: var(--secondary); font-size: 13px; line-height
   color: var(--primary); letter-spacing: -0.01em;
 }
 .empty-card .empty-reason { margin: 0 0 16px; color: var(--secondary); font-size: 13.5px; }
-.empty-card .empty-count {
-  display: inline-block; margin: 0 0 16px;
-  padding: 4px 10px; border-radius: 6px;
-  background: var(--ghost); color: var(--secondary);
-  font-variant-numeric: tabular-nums; font-size: 12.5px;
-}
-.empty-card .empty-cli {
-  margin: 16px 0 0; padding-top: 14px;
-  border-top: 1px solid var(--border);
-  color: var(--secondary); font-size: 13px;
-}
-.empty-card .empty-cli code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12.5px; padding: 1px 6px;
-  background: var(--plane); border: 1px solid var(--border); border-radius: 4px;
-}
 
 footer.page { color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 34px; }
 footer.page code { font-size: 11.5px; }
@@ -258,6 +264,37 @@ footer.page code { font-size: 11.5px; }
 INDEX_JS = r"""
 'use strict';
 (function () {
+  // Each report is a page of its own, served from the same address. Its frame
+  // takes the report's full height, so the page scrolls as one document
+  // instead of a box inside it. The report's full-window minimum height and
+  // side padding are switched off while it is embedded.
+  const EMBEDDED_CSS =
+    'html, body, .viz-root { min-height: 0 !important; overflow: hidden !important; }' +
+    ' .wrap { padding-left: 0 !important; padding-right: 0 !important; }';
+
+  function fit(frame) {
+    const doc = frame.contentDocument;
+    if (doc && doc.documentElement) frame.style.height = doc.documentElement.scrollHeight + 'px';
+  }
+
+  function embed(frame) {
+    const doc = frame.contentDocument;
+    if (!doc || !doc.head || frame.dataset.embedded) return;
+    frame.dataset.embedded = '1';
+    const style = doc.createElement('style');
+    style.textContent = EMBEDDED_CSS;
+    doc.head.appendChild(style);
+    fit(frame);
+    // Follow the report when it changes size: charts drawn, tables opened.
+    new frame.contentWindow.ResizeObserver(() => fit(frame)).observe(doc.body);
+  }
+
+  document.querySelectorAll('.tab-iframe').forEach((frame) => {
+    frame.addEventListener('load', () => embed(frame));
+    const doc = frame.contentDocument;
+    if (doc && doc.readyState === 'complete' && doc.URL !== 'about:blank') embed(frame);
+  });
+
   const strip = document.querySelector('.tab-strip');
   if (!strip) return;
   strip.addEventListener('click', (event) => {
@@ -267,9 +304,15 @@ INDEX_JS = r"""
     strip.querySelectorAll('button[data-suite]').forEach((b) => {
       b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
     });
+    // Start the newly opened report at its top, just below the pinned tabs. The
+    // heading above the tabs does not move, unlike the pinned tab strip itself.
+    const heading = strip.previousElementSibling;
+    const reportsTop = heading ? heading.getBoundingClientRect().bottom + window.scrollY : 0;
+    if (window.scrollY > reportsTop) window.scrollTo({ top: reportsTop });
     document.querySelectorAll('.tab-panel').forEach((panel) => {
       if (panel.id === 'tab-' + suite) {
         panel.removeAttribute('hidden');
+        panel.querySelectorAll('.tab-iframe').forEach(fit);
       } else {
         panel.setAttribute('hidden', '');
       }
@@ -301,41 +344,58 @@ def _first_complete(tabs: list[SuiteTab]) -> str | None:
     return None
 
 
-def render_index_page(folder_name: str, tabs: Iterable[SuiteTab]) -> str:
-    """Build the tabbed ``index.html`` for ``folder_name`` from pre-classified ``tabs``."""
+def render_index_page(folder_name: str, tabs: Iterable[SuiteTab], overview=None, summary: str = "", head: str = "") -> str:
+    """Build the combined ``index.html`` for the database file ``folder_name``.
+
+    ``tabs`` are pre-classified (:class:`SuiteTab`); ``overview`` is the
+    optional run summary from :func:`bench.overview.build_overview`. Suites
+    with results get a tab each. The others share one quiet "Not measured"
+    tab at the end that lists them with the command to measure each.
+    ``summary`` is the optional Summary tab (:func:`bench.summary.render_summary`),
+    shown first; ``head`` goes into ``<head>``, for the plotting library it needs.
+    """
     ordered = _ordered_tabs(tabs)
-    active = _first_complete(ordered)
+    measured = [tab for tab in ordered if tab.state != "none"]
+    not_run = [tab for tab in ordered if tab.state == "none"]
+    active = (_first_complete(measured) or measured[0].suite) if measured else _NOT_MEASURED
+    if summary:
+        active = _SUMMARY
 
-    tab_buttons = "\n".join(_tab_button(tab.suite, tab.state) for tab in ordered)
-    tab_panels = "\n".join(_tab_panel(tab, visible=(tab.suite == active)) for tab in ordered)
+    tab_buttons = "\n".join(_tab_button(tab.suite, tab.state) for tab in measured)
+    tab_panels = "\n".join(_tab_panel(tab, visible=(tab.suite == active)) for tab in measured)
+    if summary:
+        tab_buttons = _summary_button() + "\n" + tab_buttons
+        tab_panels = _summary_panel(summary, visible=True) + "\n" + tab_panels
+    if not_run:
+        tab_buttons += "\n" + _not_measured_button(len(not_run))
+        tab_panels += "\n" + _not_measured_panel(not_run, visible=(active == _NOT_MEASURED))
 
-    counts = {state: sum(1 for tab in ordered if tab.state == state) for state in ("complete", "partial", "none")}
-    summary = (
-        f"{counts['complete']} complete, {counts['partial']} partial, {counts['none']} none"
-        if counts["partial"] or counts["none"]
-        else f"{counts['complete']} complete"
-    )
+    run_name = overview.run_name if overview else ""
+    title = run_name or folder_name
+    details = [title]
+    if overview:
+        details += [line for line in (overview.measured, overview.machine) if line]
+    cpu_layout = overview.cpu_layout if overview else ""
+    empty = "" if measured else '<p class="tab-description">Nothing measured yet.</p>'
 
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Benchmark index — {_escape(folder_name)}</title>
-<style>{INDEX_CSS}</style>
+<title>{_escape(title)} · OPC UA benchmark</title>
+<style>{theme.css()}{INDEX_CSS}{SUMMARY_CSS + theme.LOGO_CSS if summary else ""}</style>
+{head}
+<script>{theme.SCRIPT}</script>
 </head>
 <body>
 <div class="index-page">
 <div class="wrap">
 <header class="page">
-  <div>
-    <h1>Benchmark index — {_escape(folder_name)}</h1>
-    <p>One tab per suite, in fixed order.
-    Report availability: {summary}. A renderable report may contain failed or incomplete measurements;
-    its measurement status is shown inside the tab.</p>
-  </div>
+  <h1>OPC UA server benchmarks</h1>
+  <p>{_escape(" · ".join(details))}</p>
 </header>
-
+{empty}
 <div class="tab-strip" role="tablist">
 {tab_buttons}
 </div>
@@ -343,8 +403,7 @@ def render_index_page(folder_name: str, tabs: Iterable[SuiteTab]) -> str:
 {tab_panels}
 
 <footer class="page">
-  <p>Generated by <code>python -m bench.show {_escape(folder_name)}</code>.
-  Each tab loads its suite's <code>&lt;suite&gt;.html</code> on demand.</p>
+  <p>{_escape(cpu_layout)}</p>
 </footer>
 </div>
 </div>

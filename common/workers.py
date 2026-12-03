@@ -55,22 +55,82 @@ def pin_to_cpus(cpu_ids: Iterable[int], *, strict: bool = False) -> Callable[[],
     return pin
 
 
-def partition_cpus(total: int, *, single_core: bool = False) -> tuple[set[int], set[int]]:
-    """Split CPUs equally, or reserve one allowed server CPU and exclude its SMT siblings from clients."""
-    if single_core:
-        if not hasattr(os, "sched_getaffinity"):
-            raise RuntimeError("Single-core CPU allocation requires Linux CPU affinity support")
-        allowed = set(os.sched_getaffinity(0))
-        server_cpu = min(allowed)
-        topology = Path(f"/sys/devices/system/cpu/cpu{server_cpu}/topology/thread_siblings_list")
-        siblings = set()
-        for group in topology.read_text().strip().split(","):
-            first, separator, last = group.partition("-")
-            siblings.update(range(int(first), int(last) + 1) if separator else (int(first),))
-        clients = allowed - siblings - {server_cpu}
-        if not clients:
-            raise RuntimeError("Single-core CPU allocation requires at least two available physical cores")
-        return {server_cpu}, clients
+# Physical cores the server gets in a "multicore" run. The clients need at
+# least one more core. Saved results record only "multicore", so start a new
+# named run after changing this number.
+MULTICORE_SERVER_CORES = 4
+
+
+def dedicated_server_cores(cpu_allocation: str) -> int | None:
+    """How many physical cores a ``cpu_allocation`` setting reserves for the server.
+
+    ``"singlecore"`` reserves one, ``"multicore"`` reserves
+    :data:`MULTICORE_SERVER_CORES`, and ``"split"`` reserves none (``None``):
+    it halves the CPUs instead.
+    """
+    return {"split": None, "singlecore": 1, "multicore": MULTICORE_SERVER_CORES}[cpu_allocation]
+
+
+def cpu_list(text: str) -> set[int]:
+    """Parse a CPU list such as ``"0,6"`` or ``"0-1,4"``, the kernel's format."""
+    cpus: set[int] = set()
+    for group in text.strip().split(","):
+        first, separator, last = group.partition("-")
+        start, end = int(first), int(last) if separator else int(first)
+        if end < start:
+            raise ValueError(f"Reversed CPU range {group!r}")
+        cpus.update(range(start, end + 1))
+    return cpus
+
+
+def physical_cores(sysfs: Path = Path("/sys/devices/system/cpu")) -> list[list[int]]:
+    """The logical CPUs this process may use, grouped by physical core, in CPU order.
+
+    Logical CPUs on one physical core are hyper-thread (SMT) twins: they share
+    the core's execution units, so a busy twin slows the other one down.
+    """
+    if not hasattr(os, "sched_getaffinity"):
+        raise RuntimeError("Reserving server cores requires Linux CPU affinity support")
+    allowed = set(os.sched_getaffinity(0))
+    cores: list[list[int]] = []
+    grouped: set[int] = set()
+    for cpu in sorted(allowed):
+        if cpu in grouped:
+            continue
+        twins = cpu_list((sysfs / f"cpu{cpu}/topology/thread_siblings_list").read_text())
+        twins = (twins | {cpu}) & allowed
+        grouped |= twins
+        cores.append(sorted(twins))
+    return cores
+
+
+def reserve_server_cores(count: int, sysfs: Path = Path("/sys/devices/system/cpu")) -> tuple[set[int], set[int]]:
+    """Give the server ``count`` physical cores and the clients all remaining cores.
+
+    The server gets one logical CPU on each of its cores. The other logical
+    CPUs of those cores stay idle, so no client ever shares a core with the
+    server. Returns ``(server CPUs, client CPUs)``.
+    """
+    cores = physical_cores(sysfs)
+    if len(cores) <= count:
+        raise RuntimeError(
+            f"Reserving {count} server core(s) needs at least {count + 1} physical cores; "
+            f"this process may use {len(cores)}"
+        )
+    server = {core[0] for core in cores[:count]}
+    clients = {cpu for core in cores[count:] for cpu in core}
+    return server, clients
+
+
+def partition_cpus(total: int, *, server_cores: int | None = None) -> tuple[set[int], set[int]]:
+    """Split the CPUs between the server and its clients.
+
+    With ``server_cores``, the server gets that many dedicated physical cores
+    (:func:`reserve_server_cores`). Without it, the first half of the CPUs
+    goes to the server and the second half to the clients.
+    """
+    if server_cores is not None:
+        return reserve_server_cores(server_cores)
     if total <= 0:
         return set(), set()
     server_count = (total + 1) // 2
