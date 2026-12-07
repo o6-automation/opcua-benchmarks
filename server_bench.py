@@ -21,9 +21,9 @@ Start it through one of the two scripts. Each one does everything in a single
 command: build the workers, measure, save the HTML reports and draw the plots.
 
     python singlecore_server_bench.py    # every server gets one CPU core
-    python multicore_server_bench.py     # every server gets four CPU cores
+    python multicore_server_bench.py     # the multithreaded servers get four CPU cores
 
-What is measured, for every SDK in SERVERS below:
+What is measured, for every SDK of the run (see preset() below):
 
 - Reads: ten native open62541 clients keep 100 scalar Read requests in flight
   each, without encryption and with Basic256Sha256. This loads the server to
@@ -35,9 +35,9 @@ What is measured, for every SDK in SERVERS below:
 CPU layout: the server gets one logical CPU on each of its physical cores (one
 core, or MULTICORE_SERVER_CORES from common/workers.py). The other logical
 CPUs of those cores stay idle, and the clients get the remaining physical
-cores. Single-threaded servers do not get faster with more cores; that is a
-valid result. Needs Linux and at least one more physical core than the server
-gets.
+cores. Single-threaded servers do not get faster with more cores, so the
+multi-core run measures only the SDKs marked multithreaded in common/sdks.py.
+Needs Linux and at least one more physical core than the server gets.
 
 Options (the same for both scripts):
 
@@ -80,11 +80,6 @@ the database."""
 
 # --- Settings ----------------------------------------------------------------
 
-# Server SDKs to compare: every SDK in the list in common/sdks.py with
-# in_presets=True. Each one is measured with the same open62541 client.
-SERVERS = [sdk.name for sdk in all_sdks() if sdk.in_presets]
-# The bench.build flags that build them.
-BUILD_FLAGS = list(dict.fromkeys(sdk.flag for sdk in all_sdks() if sdk.in_presets and sdk.flag))
 # Throughput repetitions per SDK and security policy.
 SAMPLES = 7
 ROOT = Path(__file__).resolve().parent
@@ -108,20 +103,46 @@ class OptionalServer:
 OPTIONAL_SERVERS: dict[str, OptionalServer] = {}
 
 
+# The server SDKs come from the list in common/sdks.py: a single-core run measures
+# every SDK with in_presets=True, a multi-core run every SDK with multithreaded=True.
+# Each one is measured with the same open62541 client.
+def preset(cpu_allocation):
+    """The SDKs a run measures: every SDK with in_presets on one core; on several, only the multithreaded ones."""
+    if cpu_allocation == "singlecore":
+        return [sdk for sdk in all_sdks() if sdk.in_presets]
+    return [sdk for sdk in all_sdks() if sdk.multithreaded]
+
+
+def preset_servers(cpu_allocation, suite):
+    """The names of the run's SDKs that ``suite`` can measure."""
+    return [sdk.name for sdk in preset(cpu_allocation) if suite in sdk.suites]
+
+
+def preset_build_flags(cpu_allocation):
+    """The bench.build flags for the run's SDKs; a variant also needs its SDK's build."""
+    sdks = {sdk.name: sdk for sdk in all_sdks()}
+    flags = []
+    for sdk in preset(cpu_allocation):
+        if sdk.variant_of:
+            flags.append(sdks[sdk.variant_of].flag)
+        flags.append(sdk.flag)
+    return list(dict.fromkeys(flag for flag in flags if flag))
+
+
 def run_name(cpu_allocation):
     """The saved run's name, also used in the database file name: singlecore-server or multicore-server."""
     return f"{cpu_allocation}-server"
 
 
 def benchmark_config(cpu_allocation, optional=()):
-    """Suite settings for one run. Single-core and multi-core runs differ only in cpu_allocation.
+    """Suite settings for one run. Single-core and multi-core runs differ in cpu_allocation and servers.
 
     ``optional`` names servers from OPTIONAL_SERVERS to measure as well.
     """
     subscription_servers = [server for server in optional if not OPTIONAL_SERVERS[server].no_subscriptions_reason]
     return {
         "throughput": {
-            "pair": [f"open62541:{server}" for server in [*SERVERS, *optional]],
+            "pair": [f"open62541:{server}" for server in [*preset_servers(cpu_allocation, "throughput"), *optional]],
             "operation": ["read"],
             "payload": ["scalar"],
             "security": ["None", "Basic256Sha256"],
@@ -134,7 +155,7 @@ def benchmark_config(cpu_allocation, optional=()):
             "warmup": 10000,
         },
         "subscription": {
-            "implementation": [*SERVERS, *subscription_servers],
+            "implementation": [*preset_servers(cpu_allocation, "subscription"), *subscription_servers],
             "measurement": ["client"],
             "search": "linear",
             "sampling_ms": [10, 100],
@@ -309,16 +330,19 @@ def default_database(name, args):
     return RESULTS / f"bench-{name}-{datetime.now():%Y-%m-%d}.db"
 
 
-def build_flags(optional):
-    """The bench.build flags for the default SDKs plus the chosen optional servers."""
-    return [*BUILD_FLAGS, *(OPTIONAL_SERVERS[server].build_flag for server in optional)]
+def build_flags(optional, cpu_allocation="singlecore"):
+    """The bench.build flags for the run's SDKs plus the chosen optional servers."""
+    return [*preset_build_flags(cpu_allocation), *(OPTIONAL_SERVERS[server].build_flag for server in optional)]
 
 
 def dry_run(database, cpu_allocation, optional):
     """Show what a run would do, without building or measuring anything."""
     print(f"Database:      {database}")
     print(f"Run name:      {run_name(cpu_allocation)}")
-    print(f"Server SDKs:   {', '.join([*SERVERS, *optional])}")
+    print(f"Server SDKs:   {', '.join([*preset_servers(cpu_allocation, 'throughput'), *optional])}")
+    for server in preset_servers(cpu_allocation, "throughput"):
+        if server not in preset_servers(cpu_allocation, "subscription"):
+            print(f"               {server}: throughput only, it has no counter mode")
     for server in optional:
         reason = OPTIONAL_SERVERS[server].no_subscriptions_reason
         if reason:
@@ -326,7 +350,7 @@ def dry_run(database, cpu_allocation, optional):
     unused = [server for server in OPTIONAL_SERVERS if server not in optional]
     if unused:
         print(f"Optional:      {', '.join(unused)} (add with --with NAME)")
-    print(f"Build flags:   {' '.join(build_flags(optional))}")
+    print(f"Build flags:   {' '.join(build_flags(optional, cpu_allocation))}")
     server, clients = cpu_layout(cpu_allocation)
     print(f"Server CPUs:   {sorted(server)}")
     print(f"Client CPUs:   {sorted(clients)}")
@@ -345,9 +369,9 @@ def cpu_layout(cpu_allocation):
     return reserve_server_cores(needed - 1)
 
 
-def build(optional):
+def build(optional, cpu_allocation="singlecore"):
     """Build the workers of every measured SDK; a failure names the command that shows the details."""
-    flags = build_flags(optional)
+    flags = build_flags(optional, cpu_allocation)
     try:
         run_module("bench.build", *flags)
     except subprocess.CalledProcessError:
@@ -407,7 +431,7 @@ def main(argv=None, cpu_allocation="singlecore"):
             configure(database, name, benchmark_config(cpu_allocation, chosen))
         samples, optional = saved_run(database, name, cpu_allocation)
         print(f"Database: {database}", flush=True)
-        build(optional)
+        build(optional, cpu_allocation)
         status = measure(database, name, samples, optional)
         if status != 130:  # Ctrl-C: stop right away.
             plot_after_run(database, name, cpu_allocation)

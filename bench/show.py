@@ -96,6 +96,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     add_serve_arguments(parser)
     parser.add_argument("--list-names", action="store_true", help="List saved benchmark names and exit.")
     parser.add_argument(
+        "--multicore",
+        type=Path,
+        metavar="DB",
+        help=(
+            "The database of a multi-core server benchmark (multicore_server_bench.py). The Summary tab then "
+            "shows each server's faster result of the two runs and marks the multi-core ones."
+        ),
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help=(
@@ -324,7 +333,7 @@ def _show(args) -> int:
 
     measured = [suite for suite, tab in zip(SHOW_SUITES, tabs) if tab.state != "none"]
     overview = build_overview(database, measured)
-    data = summary_data(database, overview.run_name) if overview else None
+    data = summary_data(database, overview.run_name, args.multicore) if overview else None
     page = render_index_page(
         database.name,
         tabs,

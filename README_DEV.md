@@ -84,8 +84,10 @@ scripts only choose the CPU allocation.
 **Workload.** Throughput: ten native open62541 clients, 100 scalar Read requests
 in flight per client, `None` and `Basic256Sha256`, seven repetitions.
 Subscriptions: a linear sweep of monitored items with 10 ms and 100 ms sampling
-and 1,000 ms publishing, observed by the client. Every SDK in the list with
-`in_presets=True` takes part. Edit `benchmark_config()` to change the workload.
+and 1,000 ms publishing, observed by the client. The single-core run measures
+every SDK in the list with `in_presets=True`, the multi-core run every SDK with
+`multithreaded=True` (`preset()` in [server_bench.py](server_bench.py)). Edit
+`benchmark_config()` to change the workload.
 
 **CPU layout.** The server gets one logical CPU on each of its physical cores:
 one core for `singlecore`, `MULTICORE_SERVER_CORES` (4) from
@@ -144,7 +146,10 @@ metadata, reports and a snapshot of its settings.
 **Reports.** `python -m bench.show <db>` builds a combined page with a run
 overview and one tab per suite, stores it in the database and serves it on
 localhost until Ctrl-C. `--build-only` stores the reports without serving,
-`--force` rebuilds cached reports, and `--name` selects a run.
+`--force` rebuilds cached reports, and `--name` selects a run. With
+`--multicore <db>`, the Summary tab shows each SDK's faster result of the
+single-core and the multi-core run; a multi-core variant such as
+`node-opcua-fronts` (`variant_of`) counts as its SDK.
 
 **Measurement conditions.** The benchmarks use local port 4840 and can saturate
 the CPUs and memory. Run them on an idle machine and keep hardware, setup and

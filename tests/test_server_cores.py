@@ -96,12 +96,27 @@ def test_subscription_settings_saved_before_cpu_allocation_still_load():
     assert cases({**strategy.DEFAULTS, **uniform}, varying) == subscription_cases()
 
 
-def test_both_presets_measure_the_same_sdks_and_differ_only_in_cpu_allocation():
+def test_both_presets_share_the_workload_and_differ_in_servers_and_cpu_allocation():
     import server_bench
 
     single, multi = server_bench.benchmark_config("singlecore"), server_bench.benchmark_config("multicore")
-    for suite in ("throughput", "subscription"):
+    for suite, servers in (("throughput", "pair"), ("subscription", "implementation")):
         assert single[suite]["cpu_allocation"] == "singlecore"
         assert multi[suite]["cpu_allocation"] == "multicore"
-        assert {**single[suite], "cpu_allocation": "multicore"} == multi[suite]
+        assert {**single[suite], "cpu_allocation": "multicore", servers: multi[suite][servers]} == multi[suite]
     assert server_bench.run_name("multicore") == "multicore-server"
+
+
+def test_multicore_runs_measure_only_multithreaded_servers():
+    import server_bench
+
+    single = server_bench.preset_servers("singlecore", "throughput")
+    multi = server_bench.preset_servers("multicore", "throughput")
+    assert "open62541" in single and "open62541" not in multi
+    assert {"ua-dotnet", "milo", "gopcua", "async-opcua", "node-opcua-fronts"} <= set(multi)
+    # node-opcua fronts has no counter mode: throughput only.
+    assert "node-opcua-fronts" not in server_bench.preset_servers("multicore", "subscription")
+    flags = server_bench.build_flags([], "multicore")
+    assert flags.index("--node") < flags.index("--node-opcua-fronts")
+    config = server_bench.benchmark_config("multicore")
+    assert config["throughput"]["pair"] == [f"open62541:{server}" for server in multi]

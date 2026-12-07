@@ -18,7 +18,7 @@
 
 import json
 
-from bench.summary import _subscription_data, _throughput_data, render_summary, summary_data
+from bench.summary import _faster, _items, _subscription_data, _throughput_data, _unencrypted, render_summary, summary_data
 from server_plots import SDK_COLORS, SubscriptionObservation, ThroughputResult
 
 
@@ -83,3 +83,47 @@ def test_configured_servers_without_results_get_empty_rows():
 def test_no_empty_rows_without_any_result():
     assert _throughput_data([], {}, configured=["open62541"]) == []
     assert _subscription_data({}, configured=["open62541"]) == []
+
+
+def test_each_sdk_shows_its_faster_run_and_marks_multicore():
+    single = _throughput_data(
+        [
+            ThroughputResult("open62541", "None", (300.0,)),
+            ThroughputResult("node-opcua", "None", (100.0,)),
+            ThroughputResult("milo", "None", (90.0,)),
+        ],
+        {},
+    )
+    multi = _throughput_data(
+        [ThroughputResult("node-opcua-fronts", "None", (250.0,)), ThroughputResult("milo", "None", (80.0,))], {}
+    )
+    rows = _faster(single, multi, _unencrypted)
+    assert [row["sdk"] for row in rows] == ["open62541", "node-opcua", "milo"]
+    # The front-thread variant wins and is shown as node-opcua, marked multi-core.
+    node = rows[1]
+    assert node["label"] == "node-opcua (TypeScript)" and node["multicore"] is True
+    assert node["variant"] == "node-opcua fronts (TypeScript)" and node["None"]["mean"] == 250.0
+    # Milo was faster on one core: that result stays, unmarked.
+    assert rows[2]["None"]["mean"] == 90.0 and "multicore" not in rows[2]
+
+
+def test_a_multicore_result_replaces_an_empty_single_core_row():
+    single = _throughput_data([ThroughputResult("open62541", "None", (300.0,))], {}, configured=["open62541", "gopcua"])
+    multi = _throughput_data([ThroughputResult("gopcua", "None", (50.0,))], {})
+    rows = _faster(single, multi, _unencrypted)
+    assert [(row["sdk"], row.get("multicore")) for row in rows] == [("open62541", None), ("gopcua", True)]
+
+
+def test_subscription_charts_merge_by_largest_load():
+    single = _subscription_data({10: {"milo": [SubscriptionObservation(64, 100, 100, True)]}})
+    multi = _subscription_data({10: {"milo": [SubscriptionObservation(256, 100, 100, True)]}})
+    (row,) = _faster(single[0]["rows"], multi[0]["rows"], _items)
+    assert (row["items"], row["multicore"]) == (256, True)
+
+
+def test_the_note_explains_multicore_only_when_shown():
+    plain = render_summary({"throughput": [{"sdk": "milo", "label": "x", "color": "#000"}], "subscriptions": []})
+    marked = render_summary(
+        {"throughput": [{"sdk": "milo", "label": "x", "color": "#000", "multicore": True}], "subscriptions": []}
+    )
+    assert "marked: multicore" not in plain and "marked: multicore" in marked

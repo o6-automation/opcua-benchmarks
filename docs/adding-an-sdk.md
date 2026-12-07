@@ -78,7 +78,9 @@ Sdk(
 | `fingerprint` | Optional `"module:function"` returning the hash that ties a build to its inputs (default: a hash of the files in `source` and of the SDK's entry in `common/sdk_toolchains.json`, if it has one) |
 | `build_flag` | The `bench.build` flag that builds it (default: `--<name>`) |
 | `suites` | Suites that may measure it (default: all four) |
-| `in_presets` | Measured by the two server benchmarks (default: yes) |
+| `in_presets` | Measured by the single-core server benchmark (default: yes) |
+| `multithreaded` | The server runs on several threads; the multi-core server benchmark measures it (default: no) |
+| `variant_of` | The SDK this entry serves differently, for example with more threads; the Summary tab shows the faster of the two in that SDK's row (default: none) |
 | `runtime_info` | The server answers `--runtime-info` (default: no) |
 | `managed_heap` | The runtime reserves far more address space than it uses, as the JVM and Go do. The server gets a heap limit instead of an address-space limit (default: no). |
 

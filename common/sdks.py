@@ -61,8 +61,14 @@ class Sdk:
     fingerprint: str = ""
     # The suites that may measure it.
     suites: tuple[str, ...] = ALL_SUITES
-    # Measured by singlecore_server_bench.py and multicore_server_bench.py.
+    # Measured by singlecore_server_bench.py.
     in_presets: bool = True
+    # The server runs on several threads, so more cores can make it faster:
+    # multicore_server_bench.py measures it.
+    multithreaded: bool = False
+    # The name of the SDK this one serves differently, e.g. with other threads.
+    # The Summary tab shows the faster of the two in that SDK's row.
+    variant_of: str = ""
     # The server answers --runtime-info with its runtime and SDK versions.
     runtime_info: bool = False
     # JVM and Go reserve far more address space than they use: they get a heap
@@ -91,7 +97,14 @@ SDKS: list[Sdk] = [
     Sdk("o6-python", "o6\\Python (Python)", "#007F8F", ("#eb6834", "#d95926"), build_flag=""),
     Sdk("asyncua", "asyncua (Python)", "#257153", ("#1baf7a", "#199e70"), build_flag=""),
     Sdk("node-opcua", "node-opcua (TypeScript)", "#A86100", ("#007f86", "#44bbbb"), build_flag="--node"),
-    Sdk("ua-dotnet", "OPC Foundation .NET (C#)", "#B6404C", ("#663399", "#bb88ee"), build_flag="--dotnet"),
+    Sdk(
+        "ua-dotnet",
+        "OPC Foundation .NET (C#)",
+        "#B6404C",
+        ("#663399", "#bb88ee"),
+        build_flag="--dotnet",
+        multithreaded=True,
+    ),
     # Server programs under common/<name>/, measured with the clients above.
     Sdk(
         "milo",
@@ -99,6 +112,7 @@ SDKS: list[Sdk] = [
         "#7555A3",
         ("#e87ba4", "#d55181"),
         ROOT / "common/milo",
+        multithreaded=True,
         managed_heap=True,
         runtime_info=True,
     ),
@@ -108,21 +122,34 @@ SDKS: list[Sdk] = [
         "#2878B5",
         ("#4a3aa7", "#9085e9"),
         ROOT / "common/gopcua",
+        multithreaded=True,
         managed_heap=True,
         runtime_info=True,
     ),
-    Sdk("s2opc", "S2OPC (C)", "#A65383", ("#eda100", "#c98500"), ROOT / "common/s2opc"),
-    Sdk("async-opcua", "async-opcua (Rust)", "#BD661A", ("#b45309", "#fbbf24"), ROOT / "common/async-opcua", runtime_info=True),
+    Sdk("s2opc", "S2OPC (C)", "#A65383", ("#eda100", "#c98500"), ROOT / "common/s2opc", multithreaded=True),
+    Sdk(
+        "async-opcua",
+        "async-opcua (Rust)",
+        "#BD661A",
+        ("#b45309", "#fbbf24"),
+        ROOT / "common/async-opcua",
+        multithreaded=True,
+        runtime_info=True,
+    ),
     # The stock node-opcua package served by front threads, one per server CPU but one
-    # (common/node-fronts/server.mjs). It runs on the --node installation.
+    # (common/node-fronts/server.mjs). It runs on the --node installation and has no
+    # counter mode, so it takes no part in the subscription suite.
     Sdk(
         "node-opcua-fronts",
         "node-opcua fronts (TypeScript)",
         "#008300",
         ("#008300", "#5fb85f"),
         ROOT / "common/node-fronts",
-        managed_heap=True,
+        suites=("throughput", "server_limits", "server_capacity"),
         in_presets=False,
+        multithreaded=True,
+        variant_of="node-opcua",
+        managed_heap=True,
     ),
 ]
 

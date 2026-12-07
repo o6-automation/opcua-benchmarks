@@ -32,14 +32,18 @@ import sqlite3
 
 import server_plots
 from common import theme
+from common.sdks import all_sdks
+from common.workers import MULTICORE_SERVER_CORES
 
 # The two sampling intervals of the server benchmark and how the page names them.
 SUBSCRIPTION_CHARTS = ((10, "Values changing 100 times per second"), (100, "Values changing 10 times per second"))
+# Multi-core variants by the SDK they serve differently (common/sdks.py).
+VARIANT_OF = {sdk.name: sdk.variant_of for sdk in all_sdks() if sdk.variant_of}
 
 
 def _named(sdk: str) -> dict:
-    """The start of a server's row: its name and colour in the publication charts."""
-    return {"label": server_plots.SDK_LABELS[sdk], "color": server_plots.SDK_COLORS[sdk]}
+    """The start of a server's row: its id, name and colour in the publication charts."""
+    return {"sdk": sdk, "label": server_plots.SDK_LABELS[sdk], "color": server_plots.SDK_COLORS[sdk]}
 
 
 def _placeholder(sdk: str, failed=()) -> dict:
@@ -133,8 +137,69 @@ def _failed_servers(connection, name: str) -> dict[str, set[str]]:
     return failed
 
 
-def summary_data(database: Path, name: str) -> dict | None:
-    """The Summary tab's chart data for run ``name``, or None when the run has none."""
+def summary_data(database: Path, name: str, multicore: Path | None = None) -> dict | None:
+    """The Summary tab's chart data for run ``name``, or None when the run has none.
+
+    With ``multicore``, the database of a multi-core server benchmark, each SDK
+    shows the faster of its single-core and multi-core results.
+    """
+    data = _run_data(database, name)
+    if multicore is None:
+        return data
+    try:
+        other = _run_data(multicore, _multicore_run(multicore))
+    except (OSError, sqlite3.Error):
+        other = None
+    if data is None or other is None:
+        return data or other
+    charts = {chart["title"]: chart for chart in data["subscriptions"]}
+    for chart in other["subscriptions"]:
+        rows = charts[chart["title"]]["rows"] if chart["title"] in charts else []
+        charts[chart["title"]] = {"title": chart["title"], "rows": _faster(rows, chart["rows"], _items)}
+    order = [title for _, title in SUBSCRIPTION_CHARTS]
+    return {
+        "throughput": _faster(data["throughput"], other["throughput"], _unencrypted),
+        "subscriptions": sorted(charts.values(), key=lambda chart: order.index(chart["title"])),
+    }
+
+
+def _multicore_run(database: Path) -> str:
+    """The name of the multi-core server benchmark in ``database``."""
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        names = [row[0] for row in connection.execute("SELECT name FROM benchmarks ORDER BY rowid")]
+    return names[0] if len(names) == 1 else "multicore-server"
+
+
+def _unencrypted(row: dict) -> float:
+    policy = row.get("None") or row.get("Basic256Sha256") or {}
+    return policy.get("mean", 0)
+
+
+def _items(row: dict) -> float:
+    return row.get("items", 0)
+
+
+def _faster(rows: list[dict], multicore_rows: list[dict], score) -> list[dict]:
+    """One row per SDK, the faster of its single-core and multi-core result, fastest first.
+
+    A multi-core variant of an SDK (``variant_of`` in common/sdks.py) counts as
+    that SDK. A multi-core row that wins is marked ``multicore``.
+    """
+    best = {row["sdk"]: row for row in rows}
+    for row in multicore_rows:
+        sdk = VARIANT_OF.get(row["sdk"], row["sdk"])
+        current = best.get(sdk)
+        measured = row.get("measured", True)
+        if current is None or (measured and (current.get("measured") is False or score(row) > score(current))):
+            best[sdk] = {**row, **_named(sdk), "multicore": measured}
+            if row["sdk"] != sdk:
+                best[sdk]["variant"] = row["label"]
+    measured = sorted((row for row in best.values() if row.get("measured", True)), key=score, reverse=True)
+    return measured + [row for row in best.values() if not row.get("measured", True)]
+
+
+def _run_data(database: Path, name: str) -> dict | None:
+    """The Summary tab's chart data for one run, or None when the run has none."""
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             results, versions = server_plots.read_throughput_results(connection, name)
@@ -192,9 +257,14 @@ SUMMARY_JS = r"""
     text: row.failed ? 'measurement failed' : 'not measured', showarrow: false,
     font: { color: benchTheme.color('muted'), size: 12 },
   }));
+  // A result from the multi-core run: a quiet note right of the number.
+  const note = (row) => (row.multicore
+    ? ` <span style="color:${benchTheme.color('muted')}">· multicore</span>` : '');
+  const coresHover = (row) => (row.multicore ? ' · multicore' + (row.variant ? ', ' + row.variant : '') : '');
+  const anyMulticore = (rows) => rows.some((row) => row.multicore);
   const config = { displayModeBar: false, responsive: true };
-  const layout = (rows, extra) => Object.assign({
-    height: 70 + rows * 46, margin: { l: 10, r: 70, t: 10, b: 40 },
+  const layout = (rows, extra, wide) => Object.assign({
+    height: 70 + rows * 46, margin: { l: 10, r: wide ? 150 : 70, t: 10, b: 40 },
     paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
     font: { family: 'system-ui, -apple-system, "Segoe UI", sans-serif', size: 13, color: benchTheme.color('primary') },
     showlegend: false, bargap: 0.28, bargroupgap: 0.06,
@@ -209,14 +279,14 @@ SUMMARY_JS = r"""
     const trace = (policy, name, pattern) => ({
       type: 'bar', orientation: 'h', name, y: labels,
       x: rows.map((row) => (row[policy] ? row[policy].mean : null)),
-      text: rows.map((row) => (row.measured === false ? '' : row[policy] ? number(row[policy].mean) : 'no result')),
+      text: rows.map((row) => (row.measured === false ? '' : row[policy] ? number(row[policy].mean) + note(row) : 'no result')),
       textposition: 'outside', cliponaxis: false,
       marker: {
         color: rows.map((row) => row.color),
         pattern: pattern ? { shape: '/', fgcolor: benchTheme.color('surface'), size: 7, solidity: 0.35 } : undefined,
       },
       customdata: rows.map((row) => [
-        row.version ? ' ' + row.version : '',
+        (row.version ? ' ' + row.version : '') + coresHover(row),
         row[policy] ? number(row[policy].sd) : '', row[policy] ? row[policy].n : 0,
       ]),
       hovertemplate: '%{y}%{customdata[0]}<br>' + name + ': %{x:,.0f} ± %{customdata[1]} requests/s'
@@ -226,7 +296,7 @@ SUMMARY_JS = r"""
     Plotly.react(element, traces, layout(rows.length * 1.6, {
       barmode: 'group', annotations: notMeasured(rows),
       xaxis: { gridcolor: benchTheme.color('grid'), zeroline: false, tickformat: ',d' },
-    }), config);
+    }, anyMulticore(rows)), config);
   }
 
   function drawSubscriptions() {
@@ -238,13 +308,14 @@ SUMMARY_JS = r"""
       Plotly.react(element, [{
         type: 'bar', orientation: 'h', y: rows.map((row) => row.label),
         x: rows.map((row) => (row.measured === false ? null : Math.max(row.items, 1))),
-        text: rows.map(label), textposition: 'outside', cliponaxis: false,
-        marker: { color: rows.map((row) => row.color) },
-        hovertemplate: '%{y}: %{text} values<extra></extra>',
+        text: rows.map((row) => label(row) + (row.measured === false ? '' : note(row))), textposition: 'outside',
+        cliponaxis: false, marker: { color: rows.map((row) => row.color) },
+        customdata: rows.map((row) => [label(row) + coresHover(row)]),
+        hovertemplate: '%{y}: %{customdata[0]} values<extra></extra>',
       }], layout(rows.length, {
         annotations: notMeasured(rows),
         xaxis: { type: 'log', dtick: 1, tickformat: ',d', gridcolor: benchTheme.color('grid'), zeroline: false },
-      }), config);
+      }, anyMulticore(rows)), config);
     });
   }
 
@@ -263,11 +334,17 @@ def _escape(text: str) -> str:
 def render_summary(data: dict) -> str:
     """The Summary tab's HTML: chart cards, their data and the drawing script."""
     cards = []
+    rows = [*data["throughput"], *(row for chart in data["subscriptions"] for row in chart["rows"])]
+    cores = (
+        f" Each server's faster result of one and {MULTICORE_SERVER_CORES} server cores; marked: multicore."
+        if any(row.get("multicore") for row in rows)
+        else ""
+    )
     if data["throughput"]:
         cards.append(
             '<section class="summary-card">\n'
             "  <h2>Read requests per second</h2>\n"
-            '  <p class="sub">Ten clients reading single values. Longer bars are faster.</p>\n'
+            f'  <p class="sub">Ten clients reading single values. Longer bars are faster.{cores}</p>\n'
             '  <p class="summary-key"><span>Unencrypted</span><span class="encrypted">Encrypted</span></p>\n'
             '  <div id="summary-throughput" class="summary-chart"></div>\n'
             f"  {theme.logo_html()}\n"
@@ -277,7 +354,7 @@ def render_summary(data: dict) -> str:
         charts = "\n".join(
             '<section class="summary-card">\n'
             f"  <h2>{_escape(chart['title'])}</h2>\n"
-            '  <p class="sub">Most values a server watched with at most 1% of updates missed.</p>\n'
+            f'  <p class="sub">Most values a server watched with at most 1% of updates missed.{cores}</p>\n'
             f'  <div id="summary-subscriptions-{index}" class="summary-chart"></div>\n'
             "</section>"
             for index, chart in enumerate(data["subscriptions"])

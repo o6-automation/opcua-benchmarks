@@ -26,8 +26,10 @@ There are two versions of the benchmark:
 | `python singlecore_server_bench.py` | one CPU core |
 | `python multicore_server_bench.py` | four CPU cores |
 
-Many servers use only one core and do not get faster with four. The comparison
-shows which ones do.
+The multi-core benchmark measures only the servers that run on several
+threads: the OPC Foundation .NET SDK, Eclipse Milo, gopcua, S2OPC, async-opcua,
+and node-opcua served by one front thread per core. The others use one core and
+would not get faster.
 
 ## Setup
 
@@ -127,7 +129,16 @@ example `results/bench-singlecore-server-yyyy-mm-dd.db`.
 python -m bench.show results/bench-singlecore-server-yyyy-mm-dd.db
 ```
 
-The report is served at http://127.0.0.1:8765 until you press Ctrl-C.
+The report is served at http://127.0.0.1:8765 until you press Ctrl-C. To show
+each server's faster result of both benchmarks in its Summary tab, add the
+multi-core results:
+
+```sh
+python -m bench.show results/bench-singlecore-server-yyyy-mm-dd.db \
+    --multicore results/bench-multicore-server-yyyy-mm-dd.db
+```
+
+Results from the multi-core benchmark are marked "multicore".
 
 ## Problems
 

@@ -26,7 +26,7 @@ MAX_ITEMS = 1_048_576
 # Measured by default.
 SERVERS = ("open62541", "o6-python", "asyncua", "node-opcua", "ua-dotnet", "milo", "gopcua", "s2opc")
 # Every server the suite accepts: the defaults plus the other server programs from
-# the SDK list (common/sdks.py), such as node-opcua-fronts and async-opcua.
+# the SDK list (common/sdks.py) that support this suite, such as async-opcua.
 ALLOWED = SERVERS + tuple(name for name in server_programs("subscription") if name not in SERVERS)
 
 
