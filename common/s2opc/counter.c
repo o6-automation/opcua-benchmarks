@@ -274,6 +274,39 @@ static bool write_counter(unsigned index, uint64_t value) {
     return success;
 }
 
+/* Write counters [first, first + n) in one local WriteRequest. */
+static bool write_counters(unsigned first, unsigned n, const uint64_t *values) {
+    OpcUa_WriteRequest *request = SOPC_WriteRequest_Create(n);
+    if(!request) return false;
+    SOPC_DateTime now = SOPC_Time_GetCurrentTimeUTC();
+    SOPC_ReturnStatus status = SOPC_STATUS_OK;
+    for(unsigned k = 0; k < n && status == SOPC_STATUS_OK; ++k) {
+        SOPC_NodeId node = {.IdentifierType = SOPC_IdentifierType_Numeric, .Namespace = 1, .Data.Numeric = first + k + 1};
+        SOPC_DataValue data;
+        SOPC_DataValue_Initialize(&data);
+        data.Value.BuiltInTypeId = SOPC_UInt64_Id;
+        data.Value.ArrayType = SOPC_VariantArrayType_SingleValue;
+        data.Value.Value.Uint64 = values[first + k] + 1;
+        data.SourceTimestamp = now;
+        status = SOPC_WriteRequest_SetWriteValue(request, k, &node, SOPC_AttributeId_Value, NULL, &data);
+    }
+    void *response = NULL;
+    if(status == SOPC_STATUS_OK) status = SOPC_ServerHelper_LocalServiceSync(request, &response);
+    if(status != SOPC_STATUS_OK && status != SOPC_STATUS_TIMEOUT)
+        SOPC_EncodeableObject_Delete(&OpcUa_WriteRequest_EncodeableType, (void **)&request);
+    bool success = false;
+    if(response) {
+        SOPC_EncodeableType *type = *(SOPC_EncodeableType **)response;
+        if(status == SOPC_STATUS_OK && type == &OpcUa_WriteResponse_EncodeableType) {
+            OpcUa_WriteResponse *reply = response;
+            success = SOPC_IsGoodStatus(reply->ResponseHeader.ServiceResult) && reply->NoOfResults == (int32_t)n;
+            for(int32_t k = 0; success && k < reply->NoOfResults; ++k) success = SOPC_IsGoodStatus(reply->Results[k]);
+        }
+        SOPC_EncodeableObject_Delete(type, &response);
+    }
+    return success;
+}
+
 static bool run_counters(void) {
     uint64_t *values = calloc(count, sizeof(*values));
     uint64_t *counts = measure_server ? calloc(count, sizeof(*counts)) : NULL;
@@ -303,19 +336,22 @@ static bool run_counters(void) {
             reported = true;
         }
         if(start_ns && due <= now && now < end_ns) {
-            for(unsigned i = 0; i < count; ++i) {
+            for(unsigned i = 0; i < count; i += 4096) {
+                unsigned n = count - i < 4096 ? count - i : 4096;
                 uint64_t admission = now_ns();
                 if(admission >= end_ns) break;
-                if(i % 256 == 0 && control() < 0) goto cleanup;
-                if(!write_counter(i, values[i] + 1)) {
+                if(control() < 0) goto cleanup;
+                if(!write_counters(i, n, values)) {
                     fprintf(stderr, "S2OPC local counter write failed at item %u\n", i);
                     success = false;
                     goto cleanup;
                 }
-                values[i]++;
-                if(measure_server && measured_start_ns <= admission && admission < measured_end_ns) {
-                    counts[i]++;
-                    record_progress(admission, 1);
+                for(unsigned k = i; k < i + n; ++k) {
+                    values[k]++;
+                    if(measure_server && measured_start_ns <= admission && admission < measured_end_ns) {
+                        counts[k]++;
+                        record_progress(admission, 1);
+                    }
                 }
             }
             due = start_ns + ((now_ns() - start_ns) / period + 1) * period;
